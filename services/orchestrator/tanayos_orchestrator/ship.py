@@ -367,7 +367,8 @@ class ShipService:
             st.current_branch = await self.current_branch(cfg)
             if st.current_branch:
                 st.commits_ahead, _ = await self._commits_ahead(cfg, fetch=False)
-            if before != (st.current_branch, st.commits_ahead):
+            stale = st.stage == "ready_to_push" and st.commits_ahead == 0
+            if before != (st.current_branch, st.commits_ahead) or stale:
                 await self._changed(cfg.id)
         return st
 
