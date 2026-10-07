@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUp, ImagePlus, X } from "lucide-react";
 import { toast } from "sonner";
+import { ATTENTION, ATTENTION_PRIORITY } from "@/lib/attention";
 import { sendChat } from "@/lib/actions";
+import { PROJECT_STATUS_COLOR } from "@/lib/format";
+import { acceptMention, mentionAt, mentionedProjects, rankMentions, removeMention, type MentionCandidate } from "@/lib/mentions";
 import { useStore } from "@/lib/store";
 import type { ChatAttachment } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useRailItems } from "@/components/shell/project-rail";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SLASH = ["/projects", "/agents", "/status", "/start <project> <prompt>", "/stop <agent>", "/usage", "/models"];
@@ -36,6 +40,62 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
   const pending = useStore((s) => s.chatPending);
   const fileRef = useRef<HTMLInputElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const listId = useId();
+
+  // ---- @project mentions ----
+  const [caret, setCaret] = useState(0);
+  const [focused, setFocused] = useState(!!autoFocus);
+  /** "@" position the user closed with Esc (stays closed until a new token starts) */
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  /** highlighted option; tied to the query so it resets to 0 whenever the query changes */
+  const [active, setActive] = useState<{ key: string; idx: number }>({ key: "", idx: 0 });
+  const pendingCaret = useRef<number | null>(null);
+  const railItems = useRailItems();
+  const projects = useStore((s) => s.projects);
+  const candidates = useMemo<MentionCandidate[]>(
+    () =>
+      railItems.map((x) => {
+        const top = x.attention[0];
+        return {
+          project: x.project,
+          attention: top ? { label: ATTENTION[top.kind].label, color: ATTENTION[top.kind].color } : null,
+          rank: top ? ATTENTION_PRIORITY.indexOf(top.kind) : Infinity,
+        };
+      }),
+    [railItems],
+  );
+  const token = mentionAt(text, Math.min(caret, text.length));
+  const mentionMatches = focused && token && token.start !== dismissedAt ? rankMentions(candidates, token.query) : [];
+  const mentionOpen = mentionMatches.length > 0;
+  const activeKey = token ? `${token.start}:${token.query}` : "";
+  const activeIdx = active.key === activeKey ? Math.min(active.idx, mentionMatches.length - 1) : 0;
+  const mentioned = useMemo(() => mentionedProjects(text, projects), [text, projects]);
+
+  const syncCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart ?? el.value.length);
+
+  const applyText = (next: string, nextCaret: number) => {
+    setText(next);
+    setCaret(nextCaret);
+    pendingCaret.current = nextCaret;
+  };
+  // put the caret where an accepted mention / removed chip left it (after React commits the new value)
+  useEffect(() => {
+    const el = taRef.current;
+    const pos = pendingCaret.current;
+    if (!el || pos === null) return;
+    pendingCaret.current = null;
+    el.focus();
+    el.setSelectionRange(pos, pos);
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [text]);
+
+  const accept = (idx: number) => {
+    const pick = mentionMatches[idx];
+    if (!token || !pick) return;
+    const next = acceptMention(text, token, pick.project.id);
+    applyText(next.text, next.caret);
+  };
 
   // "Answer" on the project rail pre-fills "@<project> " (applied once per nonce, then focused + consumed)
   const draft = useStore((s) => s.composerDraft);
@@ -77,7 +137,7 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   };
 
-  const showSlash = text.startsWith("/") && !text.includes(" ");
+  const showSlash = !mentionOpen && text.startsWith("/") && !text.includes(" ");
   const slashMatches = showSlash ? SLASH.filter((s) => s.startsWith(text.split(" ")[0])) : [];
 
   return (
@@ -99,8 +159,63 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
       }}
     >
       <AnimatePresence>
+        {mentionOpen && (
+          <motion.div
+            key="mentions"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.12 }}
+            className="absolute right-0 bottom-full left-0 z-20 mb-2 rounded-xl border border-white/10 bg-[#0f1117] p-1.5 shadow-2xl"
+          >
+            <div className="px-2.5 pt-0.5 pb-1 text-[10px] tracking-wider text-white/30 uppercase">Projects</div>
+            <div id={listId} role="listbox" aria-label="Mention a project">
+              {mentionMatches.map((c, i) => {
+                const p = c.project;
+                return (
+                  <div
+                    key={p.id}
+                    id={`${listId}-opt-${p.id}`}
+                    role="option"
+                    aria-selected={i === activeIdx}
+                    onMouseDown={(e) => {
+                      e.preventDefault(); // keep focus in the textarea
+                      accept(i);
+                    }}
+                    onMouseMove={() => i !== activeIdx && setActive({ key: activeKey, idx: i })}
+                    className={cn(
+                      "flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs",
+                      i === activeIdx ? "bg-white/[0.08] text-white" : "text-white/70",
+                    )}
+                  >
+                    <span className="size-2.5 shrink-0 rounded-full" style={{ background: p.color ?? "#c9c9d6" }} aria-hidden />
+                    <span className="truncate font-medium">{p.name}</span>
+                    <span className="truncate font-mono text-[11px] text-white/35">@{p.id}</span>
+                    <span className="ml-auto flex shrink-0 items-center gap-2">
+                      {c.attention && (
+                        <span
+                          className="rounded-full px-1.5 py-px text-[10px]"
+                          style={{ color: c.attention.color, background: `${c.attention.color}1f` }}
+                        >
+                          {c.attention.label}
+                        </span>
+                      )}
+                      <span
+                        className="size-1.5 rounded-full"
+                        style={{ background: PROJECT_STATUS_COLOR[p.status] }}
+                        title={p.status.toLowerCase()}
+                        aria-label={p.status.toLowerCase()}
+                      />
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
         {slashMatches.length > 0 && (
           <motion.div
+            key="slash"
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
@@ -122,6 +237,32 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
           </motion.div>
         )}
       </AnimatePresence>
+
+      {mentioned.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 px-3 pt-2.5" aria-label="Mentioned projects">
+          {mentioned.map((p) => (
+            <span
+              key={p.id}
+              className="flex items-center gap-1.5 rounded-full border py-0.5 pr-1 pl-2 text-[11px] text-white/80"
+              style={{ borderColor: `${p.color ?? "#c9c9d6"}55`, background: `${p.color ?? "#c9c9d6"}14` }}
+            >
+              <span className="size-1.5 rounded-full" style={{ background: p.color ?? "#c9c9d6" }} aria-hidden />
+              {p.name}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = removeMention(text, p, projects);
+                  applyText(next, next.length);
+                }}
+                className="rounded-full p-0.5 text-white/40 hover:bg-white/10 hover:text-white"
+                aria-label={`Remove @${p.id}`}
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {images.length > 0 && (
         <div className="flex gap-2 px-3 pt-3">
@@ -167,11 +308,23 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
           value={text}
           autoFocus={autoFocus}
           rows={1}
-          placeholder="Message TanayOS…  (/ for commands)"
+          placeholder="Message TanayOS…  (/ for commands, @ for projects)"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={mentionOpen}
+          aria-controls={mentionOpen ? listId : undefined}
+          aria-activedescendant={mentionOpen ? `${listId}-opt-${mentionMatches[activeIdx].project.id}` : undefined}
           onChange={(e) => {
+            const prevTok = token;
             setText(e.target.value);
+            syncCaret(e.target);
+            const nextTok = mentionAt(e.target.value, e.target.selectionStart ?? e.target.value.length);
+            if (dismissedAt !== null && (!nextTok || nextTok.start !== prevTok?.start)) setDismissedAt(null);
             autosize(e.target);
           }}
+          onSelect={(e) => syncCaret(e.currentTarget)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData.files);
             if (files.some((f) => f.type.startsWith("image/"))) {
@@ -180,6 +333,25 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
             }
           }}
           onKeyDown={(e) => {
+            if (mentionOpen && !e.nativeEvent.isComposing) {
+              const n = mentionMatches.length;
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setActive({ key: activeKey, idx: (activeIdx + (e.key === "ArrowDown" ? 1 : n - 1)) % n });
+                return;
+              }
+              if ((e.key === "Enter" && !e.shiftKey) || (e.key === "Tab" && !e.shiftKey)) {
+                e.preventDefault();
+                accept(activeIdx);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (token) setDismissedAt(token.start);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void submit();
