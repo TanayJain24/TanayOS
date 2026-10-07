@@ -46,6 +46,56 @@ export interface ProjectConfig {
   staging_url?: string | null;
   skills?: string[];
   color?: string | null;
+  ship?: ShipConfig;
+}
+
+/** projects/*.yaml `ship:` block. Pushes only ever happen from an explicit user click. */
+export interface ShipConfig {
+  use_worktree: boolean; // default false: agent edits the project folder in place (one session per folder, extra requests queue)
+  branch: string | null; // required current branch (e.g. "staging"); null = whatever is checked out
+  pull_before_start: boolean;
+  checks: string[]; // e.g. ["npm run lint", "npm run typecheck"]
+  open_local_after: boolean;
+  push_command: string | null; // e.g. "git push origin staging"
+  promote_command: string | null; // e.g. "git push origin origin/staging:main"
+  promote_label: string;
+}
+
+export type ShipStage =
+  | "idle" | "queued" | "agent_running" | "checking" | "checks_failed" | "starting_server"
+  | "ready_to_push" | "pushing" | "pushed" | "promoting" | "promoted" | "failed";
+
+export interface ShipStep {
+  name: string; // "branch", "pull", "agent", "npm run lint", "dev server", "commits", "push", "promote"
+  status: "pending" | "running" | "ok" | "failed" | "skipped";
+  detail: string; // last ~40 lines of output or an explanation
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ShipState {
+  project_id: string;
+  stage: ShipStage;
+  agent_id: string | null;
+  task_id: string | null;
+  steps: ShipStep[];
+  local_url: string | null;
+  commits_ahead: number; // local branch vs origin/<branch>
+  can_push: boolean;
+  can_promote: boolean;
+  queue: string[]; // prompts waiting for the folder
+  branch: string | null; // ship.branch (required)
+  current_branch: string | null; // actual `git rev-parse --abbrev-ref HEAD`
+  updated_at: string;
+}
+
+export interface DevServerStatus {
+  running: boolean;
+  url: string | null;
+  pid: number | null;
+  managed: boolean; // true only if TanayOS started it (only then can it stop it)
+  listening?: boolean;
+  log?: string | null;
 }
 
 export interface Task {
@@ -175,7 +225,8 @@ export type EventType =
   | "chat.message"
   | "usage.claude" | "usage.warning"
   | "git.commit" | "git.branch.created"
-  | "server.started" | "server.stopped";
+  | "server.started" | "server.stopped"
+  | "ship.updated";
 
 export interface TanayEvent {
   id: string;
@@ -189,5 +240,10 @@ export interface TanayEvent {
 
 export interface HelloMessage {
   type: "hello";
-  data: { projects: Project[]; agents: Agent[]; usage: ClaudeUsageSnapshot | null };
+  data: {
+    projects: Project[];
+    agents: Agent[];
+    usage: ClaudeUsageSnapshot | null;
+    ship?: Record<string, ShipState>; // keyed by project id, ship-enabled projects only
+  };
 }

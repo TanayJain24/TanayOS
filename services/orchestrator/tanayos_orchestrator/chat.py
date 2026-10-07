@@ -322,6 +322,8 @@ class ChatService:
             title = prompt.strip().splitlines()[0] if prompt.strip() else "Task"
         title = title[:120]
         task = await orch.create_task(Task(project_id=cfg.id, title=title, description=prompt))
+        if not cfg.ship.use_worktree:
+            return await self._launch_in_place(req, cfg, prompt, task, skills, decision)
         try:
             agent = await orch.start_agent(cfg, prompt, task_id=task.id, skills=list(skills))
         except fallbacks.AgentManagerUnavailable as exc:
@@ -343,6 +345,43 @@ class ChatService:
             f"Started Claude Code agent `{agent.id}` on **{cfg.name}**{where} for task **{task.title}** "
             f"(`{task.id}`). Follow it in the terminal panel.",
             route=decision, provider="claude_code", agent_id=agent.id,
+        )
+
+    async def _launch_in_place(
+        self, req: ChatRequest, cfg: ProjectConfig, prompt: str, task: Task, skills: list[str],
+        decision: RouterDecision | None,
+    ) -> ChatMessage:
+        """Ship-workflow projects (no worktree): one session per folder, queue, pre-flight, checks, no pushes."""
+        branch = cfg.ship.branch or "the current branch"
+        try:
+            res = await self.orch.ship.submit(cfg, prompt, task_id=task.id, skills=list(skills))
+        except Exception as exc:
+            log.exception("ship submit failed")
+            await self.orch.update_task(task, {"status": "FAILED"})
+            return self._reply(req, f"Created task `{task.id}` but starting the agent failed: `{exc!r}`", route=decision)
+        after = ("When it finishes I'll run the checks"
+                 + (f" ({', '.join(f'`{c}`' for c in cfg.ship.checks)})" if cfg.ship.checks else "")
+                 + (", start the local dev server and open it" if cfg.ship.open_local_after else "")
+                 + ". Nothing gets pushed until you click Push.")
+        if res.status == "started" and res.agent is not None:
+            return self._reply(
+                req,
+                f"Started Claude Code agent `{res.agent.id}` on **{cfg.name}**, working in place on `{branch}`, "
+                f"for task **{task.title}** (`{task.id}`). {after}",
+                route=decision, provider="claude_code", agent_id=res.agent.id,
+            )
+        if res.status == "queued":
+            return self._reply(
+                req,
+                f"**{cfg.name}** already has an agent working in its folder, so task **{task.title}** (`{task.id}`) "
+                f"is queued at position {res.position}. It starts automatically when the folder frees up. {after}",
+                route=decision,
+            )
+        return self._reply(
+            req,
+            f"Created task **{task.title}** (`{task.id}`) on **{cfg.name}**, but couldn't start an agent:\n\n"
+            f"{res.error}",
+            route=decision,
         )
 
     async def command(self, req: ChatRequest, decision: RouterDecision) -> ChatMessage | None:

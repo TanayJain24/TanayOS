@@ -4,8 +4,12 @@ import type {
   ChatMessage,
   ChatRequest,
   ClaudeUsageSnapshot,
+  DevServerStatus,
   ModelInfo,
   Project,
+  ProjectConfig,
+  ShipConfig,
+  ShipState,
   Task,
   TanayEvent,
 } from "./types";
@@ -60,6 +64,21 @@ export interface ProjectDetail {
   agents: Agent[];
   tasks: Task[];
   activity: TanayEvent[];
+  /** Ship workflow state (null when the project has none). */
+  ship?: ShipState | null;
+  /** The project's `ship:` config so the UI can show the exact push/promote commands. */
+  ship_config?: ShipConfig | null;
+  /** Alternatively the whole ProjectConfig; `config.ship` is read if `ship_config` is absent. */
+  config?: ProjectConfig | null;
+}
+
+const pid = (id: string) => encodeURIComponent(id);
+
+export interface QueuedStart {
+  queued: true;
+  position: number;
+  task_id: string | null;
+  ship: ShipState | null;
 }
 
 export const api = {
@@ -68,11 +87,26 @@ export const api = {
   projects: () => request<Project[]>("/projects"),
   project: (id: string) => request<ProjectDetail>(`/projects/${encodeURIComponent(id)}`),
 
+  ship: (id: string) => request<ShipState>(`/projects/${pid(id)}/ship`),
+  shipChecks: (id: string) => request<ShipState>(`/projects/${pid(id)}/ship/checks`, { method: "POST", timeoutMs: 300000 }),
+  shipPush: (id: string) =>
+    request<ShipState>(`/projects/${pid(id)}/ship/push`, { method: "POST", body: json({ confirm: true }), timeoutMs: 120000 }),
+  shipPromote: (id: string) =>
+    request<ShipState>(`/projects/${pid(id)}/ship/promote`, {
+      method: "POST",
+      body: json({ confirm: true, verified_staging: true }),
+      timeoutMs: 120000,
+    }),
+  devServer: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server`),
+  devServerStart: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server/start`, { method: "POST", timeoutMs: 150000 }),
+  devServerStop: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server/stop`, { method: "POST", timeoutMs: 20000 }),
+
   tasks: () => request<Task[]>("/tasks"),
 
   agents: () => request<Agent[]>("/agents"),
+  /** 200 → Agent; 202 → queued behind the agent already editing the folder; 409 → branch check / pull failed. */
   startAgent: (body: { project_id: string; prompt: string; task_id?: string; use_worktree?: boolean }) =>
-    request<Agent>("/agents", { method: "POST", body: json(body), timeoutMs: 30000 }),
+    request<Agent | QueuedStart>("/agents", { method: "POST", body: json(body), timeoutMs: 60000 }),
   stopAgent: (id: string) => request<Agent>(`/agents/${id}/stop`, { method: "POST" }),
   restartAgent: (id: string) => request<Agent>(`/agents/${id}/restart`, { method: "POST", timeoutMs: 30000 }),
   sendInput: (id: string, text: string) =>

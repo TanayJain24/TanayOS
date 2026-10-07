@@ -6,8 +6,10 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-WT_DIR_SUFFIX = "-tanayos-wt"
-BRANCH_PREFIX = "tanayos/"
+# Nothing TanayOS-branded lands in the user's repos: branches are plain prompt slugs and worktrees
+# live in `<parent-of-repo>/<repo-name>-wt/<slug>`. Which worktrees TanayOS created is tracked in the
+# agent manager's state file, not inferred from names.
+WT_DIR_SUFFIX = "-wt"
 
 
 class GitError(RuntimeError):
@@ -43,9 +45,23 @@ def head_sha(path: str | Path, git_bin: str = "git") -> str | None:
     return r.stdout.strip() or None if r.returncode == 0 else None
 
 
-def worktree_location(root: Path, short_id: str) -> Path:
-    """`<parent-of-repo>/<repo-name>-tanayos-wt/<short-id>` — outside the repo."""
-    return root.parent / f"{root.name}{WT_DIR_SUFFIX}" / short_id
+def worktree_location(root: Path, name: str) -> Path:
+    """`<parent-of-repo>/<repo-name>-wt/<name>` — outside the repo."""
+    return root.parent / f"{root.name}{WT_DIR_SUFFIX}" / name
+
+
+def branch_exists(root: Path, branch: str, git_bin: str = "git") -> bool:
+    r = run_git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], root, git_bin, check=False)
+    return r.returncode == 0
+
+
+def free_name(root: Path, slug: str, git_bin: str = "git", limit: int = 1000) -> str:
+    """`slug`, else `slug-2`, `slug-3`, ... — first name free as both a branch and a worktree folder."""
+    for n in range(1, limit + 1):
+        name = slug if n == 1 else f"{slug}-{n}"
+        if not branch_exists(root, name, git_bin) and not worktree_location(root, name).exists():
+            return name
+    raise GitError(f"no free branch name for {slug!r}")
 
 
 @dataclass
@@ -73,13 +89,14 @@ def list_worktrees(root: Path, git_bin: str = "git") -> list[dict]:
     return out
 
 
-def create_worktree(root: Path, short_id: str, slug: str, git_bin: str = "git") -> Worktree:
+def create_worktree(root: Path, slug: str, git_bin: str = "git") -> Worktree:
+    """New branch named after the prompt slug (with -2, -3 on collision) in `<repo>-wt/<branch>`."""
     base_sha = head_sha(root, git_bin)
     if not base_sha:
         raise GitError(f"{root} has no commits; cannot create a worktree")
     base_branch = current_branch(root, git_bin)
-    branch = f"{BRANCH_PREFIX}{short_id}-{slug}"
-    path = worktree_location(root, short_id)
+    branch = free_name(root, slug, git_bin)
+    path = worktree_location(root, branch)
     if path.exists():
         raise GitError(f"worktree path already exists: {path}")
     for wt in list_worktrees(root, git_bin):
@@ -91,14 +108,20 @@ def create_worktree(root: Path, short_id: str, slug: str, git_bin: str = "git") 
                     base_branch=base_branch, repo_root=root)
 
 
-def is_tanayos_worktree(root: Path, path: Path, branch: str | None) -> bool:
-    """Only paths we would have created: <parent>/<repo>-tanayos-wt/<id> on a tanayos/ branch."""
+def is_linked_worktree(root: Path, path: Path, branch: str | None, git_bin: str = "git") -> bool:
+    """True if git lists `path` as a linked (non-main) worktree of `root`, on `branch` when given.
+    The caller must separately know TanayOS created it (tracked in the agent manager's state)."""
     try:
-        expected_parent = (root.parent / f"{root.name}{WT_DIR_SUFFIX}").resolve()
-        return (path.resolve().parent == expected_parent
-                and bool(branch) and branch.startswith(BRANCH_PREFIX))
-    except OSError:
+        target = path.resolve()
+        if target == root.resolve():
+            return False
+        for w in list_worktrees(root, git_bin):
+            wt = w.get("worktree")
+            if isinstance(wt, str) and Path(wt).resolve() == target:
+                return not branch or w.get("branch") == f"refs/heads/{branch}"
+    except (OSError, GitError):
         return False
+    return False
 
 
 def worktree_dirty(path: Path, git_bin: str = "git") -> bool:

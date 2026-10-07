@@ -6,3 +6,4 @@ description: Purdue ROV — computer vision, 3D reconstruction, surface code.
 default_agent: claude-code
 skills: [rov, git]
 color: "#5ce1c8"
+ship: {}

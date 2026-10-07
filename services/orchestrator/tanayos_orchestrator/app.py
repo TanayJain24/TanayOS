@@ -30,6 +30,7 @@ from . import fallbacks
 from .app_helpers import merged_models, usage_summary
 from .chat import ChatService
 from .settings import load_settings
+from .ship import ShipError, ship_enabled
 from .state import Orchestrator
 
 log = logging.getLogger("tanayos.orchestrator")
@@ -71,6 +72,11 @@ async def _key_error(_: Request, exc: KeyError):
 @app.exception_handler(FileNotFoundError)
 async def _fnf(_: Request, exc: FileNotFoundError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(ShipError)
+async def _ship_error(_: Request, exc: ShipError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
 @app.exception_handler(Exception)
@@ -136,7 +142,16 @@ async def get_project(project_id: str, request: Request, activity_limit: int = 5
         "agents": [a.model_dump(mode="json") for a in orch.list_agents(project_id=project_id)],
         "tasks": [t.model_dump(mode="json") for t in orch.db.list_tasks(project_id=project_id)],
         "activity": [e.model_dump(mode="json") for e in orch.db.list_events(limit=activity_limit, project_id=project_id)],
+        "ship": await _ship_state_or_none(orch, project_id),
+        "ship_config": cfg.ship.model_dump(mode="json") if (cfg := orch.project_config(project_id)) else None,
     }
+
+
+async def _ship_state_or_none(orch: Orchestrator, project_id: str) -> dict[str, Any] | None:
+    cfg = orch.project_config(project_id)
+    if cfg is None or not ship_enabled(cfg):
+        return None
+    return (await orch.ship.refresh(cfg)).model_dump(mode="json")
 
 
 @app.post("/api/projects", response_model=Project)
@@ -230,6 +245,17 @@ async def start_agent(body: StartAgent, request: Request):
         raise HTTPException(404, f"project {body.project_id!r} not found")
     if body.task_id and orch.db.get_task(body.task_id) is None:
         raise HTTPException(404, f"task {body.task_id!r} not found")
+    if not cfg.ship.use_worktree:
+        # In-place project (e.g. Pantheon on staging): one session per folder, queue, pre-flight, checks.
+        res = await orch.ship.submit(cfg, body.prompt, task_id=body.task_id)
+        if res.status == "started" and res.agent is not None:
+            return res.agent
+        if res.status == "queued":
+            return JSONResponse(status_code=202, content={
+                "queued": True, "position": res.position, "task_id": body.task_id,
+                "ship": res.state.model_dump(mode="json"),
+            })
+        raise HTTPException(503 if res.unavailable else 409, res.error or "could not start the agent")
     return await orch.start_agent(cfg, body.prompt, task_id=body.task_id, use_worktree=body.use_worktree)
 
 
@@ -292,6 +318,83 @@ async def agent_diff(agent_id: str, request: Request) -> dict[str, str]:
     orch = O(request)
     _known_agent(orch, agent_id)
     return {"diff": await orch.agent_manager.diff(agent_id)}
+
+
+# ------------------------------------------------------------------ ship workflow (see CONTRACTS.md)
+
+class ShipPushBody(BaseModel):
+    confirm: bool = False
+
+
+class ShipPromoteBody(BaseModel):
+    confirm: bool = False
+    verified_staging: bool = False
+
+
+def _cfg_or_404(orch: Orchestrator, project_id: str) -> ProjectConfig:
+    cfg = orch.project_config(project_id)
+    if cfg is None:
+        raise HTTPException(404, f"project {project_id!r} not found")
+    return cfg
+
+
+@app.get("/api/projects/{project_id}/ship")
+async def ship_state(project_id: str, request: Request) -> dict[str, Any]:
+    orch = O(request)
+    return (await orch.ship.refresh(_cfg_or_404(orch, project_id))).model_dump(mode="json")
+
+
+@app.post("/api/projects/{project_id}/ship/checks")
+async def ship_checks(project_id: str, request: Request) -> dict[str, Any]:
+    orch = O(request)
+    return (await orch.ship.rerun_checks(_cfg_or_404(orch, project_id))).model_dump(mode="json")
+
+
+@app.post("/api/projects/{project_id}/ship/push")
+async def ship_push(project_id: str, request: Request, body: ShipPushBody | None = None) -> dict[str, Any]:
+    orch = O(request)
+    cfg = _cfg_or_404(orch, project_id)
+    st = await orch.ship.push(cfg, confirm=bool(body and body.confirm))
+    return st.model_dump(mode="json")
+
+
+@app.post("/api/projects/{project_id}/ship/promote")
+async def ship_promote(project_id: str, request: Request, body: ShipPromoteBody | None = None) -> dict[str, Any]:
+    orch = O(request)
+    cfg = _cfg_or_404(orch, project_id)
+    st = await orch.ship.promote(cfg, confirm=bool(body and body.confirm),
+                                 verified_staging=bool(body and body.verified_staging))
+    return st.model_dump(mode="json")
+
+
+@app.get("/api/projects/{project_id}/dev-server")
+async def dev_server_status(project_id: str, request: Request) -> dict[str, Any]:
+    orch = O(request)
+    return await asyncio.to_thread(orch.devservers.status, _cfg_or_404(orch, project_id))
+
+
+@app.post("/api/projects/{project_id}/dev-server/start")
+async def dev_server_start(project_id: str, request: Request) -> dict[str, Any]:
+    orch = O(request)
+    cfg = _cfg_or_404(orch, project_id)
+    try:
+        info = await orch.devservers.start(cfg)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+    async def open_when_ready() -> None:
+        ok, _ = await orch.devservers.wait_ready(cfg, orch.ship.server_timeout_s)
+        if ok and info.get("url"):
+            orch.devservers.open_url(info["url"])
+
+    orch.ship._spawn(open_when_ready())
+    return info
+
+
+@app.post("/api/projects/{project_id}/dev-server/stop")
+async def dev_server_stop(project_id: str, request: Request) -> dict[str, Any]:
+    orch = O(request)
+    return await orch.devservers.stop(_cfg_or_404(orch, project_id))
 
 
 # ------------------------------------------------------------------ chat
@@ -366,6 +469,7 @@ async def ws(websocket: WebSocket):
                 "agents": [a.model_dump(mode="json") for a in orch.list_agents()],
                 "usage": snap.model_dump(mode="json"),
                 "components": orch.components,
+                "ship": orch.ship.states_for(orch.project_configs()),  # {project_id: ShipState}
             },
         })
 

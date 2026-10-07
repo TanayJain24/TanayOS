@@ -24,6 +24,7 @@ from tanayos_core.models import (
 
 from . import fallbacks
 from .db import ACTIVE_AGENT_STATUSES, OPEN_TASK_STATUSES, Database
+from .devserver import DevServerManager
 from .gitstatus import GitStatusCache
 from .graph import GraphStore
 from .settings import Settings
@@ -49,12 +50,18 @@ class Orchestrator:
         self._bg: list[asyncio.Task] = []
         self._unsubscribe = None
         self.project_load_errors: dict[str, str] = {}
+        from .ship import ShipService  # local import: ship.py type-hints Orchestrator
+
+        self.devservers = DevServerManager(settings.data_dir)
+        self.ship = ShipService(self, self.devservers)
+        self._unsubscribe_ship = None
 
     # ------------------------------------------------------------------ lifecycle
     async def startup(self) -> None:
         self.load_projects()
         self.build_components()
         self._unsubscribe = self.bus.subscribe(self.on_event)
+        self._unsubscribe_ship = self.bus.subscribe(self.ship.on_event)
         if self.components.get("usage_monitor") != "fallback":
             self._bg.append(asyncio.create_task(self._run_usage_monitor()))
         await self.bus.publish(Event(type="server.started", data={"components": self.components}))
@@ -74,6 +81,16 @@ class Orchestrator:
                 pass
         if self._unsubscribe:
             self._unsubscribe()
+        if self._unsubscribe_ship:
+            self._unsubscribe_ship()
+        try:
+            await self.ship.shutdown()
+        except Exception as exc:
+            log.error("ship shutdown failed: %r", exc)
+        try:
+            await self.devservers.shutdown()  # only servers TanayOS started; user-started ones keep running
+        except Exception as exc:
+            log.error("dev server shutdown failed: %r", exc)
         self.db.close()
 
     async def _run_usage_monitor(self) -> None:
@@ -359,8 +376,8 @@ class Orchestrator:
 
     def _agent_from_event(self, e: Event) -> Agent | None:
         payload = e.data.get("agent") if isinstance(e.data.get("agent"), dict) else None
-        if payload is None and "working_directory" in e.data:
-            payload = e.data
+        if payload is None and "working_directory" in e.data and e.data.get("id") == e.agent_id:
+            payload = e.data  # a full Agent dump; partial payloads (real agent.started) would mint a new id
         if payload is not None:
             try:
                 return Agent.model_validate(payload)

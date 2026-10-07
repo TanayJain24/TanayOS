@@ -3,11 +3,11 @@
 // User actions. Each one talks to the orchestrator in live mode and degrades to
 // mock behaviour when the backend is offline.
 
-import { api, type ProjectDetail } from "./api";
-import { emitMockEvent, mockEcho, registerMockAgent } from "./live";
+import { api, type ProjectDetail, type QueuedStart } from "./api";
+import { emitMockEvent, mockEcho, mockRunChecks, mockShipPromote, mockShipPush, registerMockAgent } from "./live";
 import { MOCK_DIFF, mockId, mockReply } from "./mock";
 import { isAgentActive, useStore } from "./store";
-import type { Agent, ChatAttachment, ChatMessage } from "./types";
+import type { Agent, ChatAttachment, ChatMessage, ShipState } from "./types";
 
 const get = () => useStore.getState();
 const isLive = () => get().mode === "live";
@@ -56,13 +56,24 @@ export async function sendChat(message: string, attachments: ChatAttachment[] = 
   }
 }
 
-export async function startAgent(projectId: string, prompt: string, useWorktree = false): Promise<Agent> {
+export async function startAgent(projectId: string, prompt: string, useWorktree = false): Promise<Agent | QueuedStart> {
   if (isLive()) {
-    const agent = await api.startAgent({ project_id: projectId, prompt, use_worktree: useWorktree });
+    const res = await api.startAgent({ project_id: projectId, prompt, use_worktree: useWorktree });
+    if ("queued" in res && res.queued) {
+      if (res.ship) get().upsertShip(res.ship);
+      return res;
+    }
+    const agent = res as Agent;
     get().upsertAgent(agent);
     return agent;
   }
   const p = get().projects.find((x) => x.id === projectId);
+  const ship = get().ships[projectId];
+  if (ship && !useWorktree && ["queued", "agent_running", "checking", "starting_server"].includes(ship.stage)) {
+    const next = { ...ship, queue: [...ship.queue, prompt], updated_at: new Date().toISOString() };
+    emitMockEvent({ type: "ship.updated", project_id: projectId, agent_id: ship.agent_id, data: next as unknown as Record<string, unknown> });
+    return { queued: true, position: next.queue.length, task_id: null, ship: next };
+  }
   const agent: Agent = {
     id: mockId("agt"),
     type: "claude_code",
@@ -141,6 +152,10 @@ export async function loadProjectDetail(id: string): Promise<ProjectDetail | nul
     get().upsertProject(detail.project);
     for (const a of detail.agents) get().upsertAgent(a);
     for (const t of detail.tasks) get().upsertTask(t);
+    const shipConfig = detail.ship_config ?? detail.config?.ship ?? null;
+    if (shipConfig) get().setShipConfig(id, shipConfig);
+    if (detail.ship) get().upsertShip(detail.ship);
+    else if (detail.ship === undefined) void loadShip(id);
     return detail;
   }
   const s = get();
@@ -163,3 +178,72 @@ export async function refreshModels(): Promise<void> {
 
 export const activeAgentsFor = (projectId: string) =>
   get().agents.filter((a) => a.project_id === projectId && isAgentActive(a));
+
+/* ------------------------------ ship workflow ------------------------------ */
+
+export async function loadShip(id: string): Promise<void> {
+  if (!isLive()) return;
+  try {
+    get().upsertShip(await api.ship(id));
+  } catch {
+    /* project has no ship workflow */
+  }
+}
+
+export async function rerunShipChecks(id: string): Promise<void> {
+  if (isLive()) {
+    get().upsertShip(await api.shipChecks(id));
+    return;
+  }
+  mockRunChecks(id);
+}
+
+/** HTTP 200 doesn't mean git succeeded: a failed `git push` comes back as a failed step. */
+function throwIfStepFailed(state: ShipState | undefined, step: "push" | "promote") {
+  const s = state?.steps.find((x) => x.name === step);
+  if (s?.status === "failed") throw new Error(s.detail.trim().split("\n").slice(-4).join("\n") || `${step} failed`);
+}
+
+/** Only ever called from the user's click on Confirm in the push dialog. */
+export async function pushShip(id: string): Promise<void> {
+  if (isLive()) {
+    const state = await api.shipPush(id);
+    get().upsertShip(state);
+    throwIfStepFailed(state, "push");
+    return;
+  }
+  await mockShipPush(id);
+  throwIfStepFailed(get().ships[id], "push");
+}
+
+/** Only ever called from the user's click on Confirm (with "verified staging" ticked) in the promote dialog. */
+export async function promoteShip(id: string): Promise<void> {
+  if (isLive()) {
+    const state = await api.shipPromote(id);
+    get().upsertShip(state);
+    throwIfStepFailed(state, "promote");
+    return;
+  }
+  await mockShipPromote(id);
+  throwIfStepFailed(get().ships[id], "promote");
+}
+
+export async function loadDevServer(id: string): Promise<void> {
+  if (!isLive()) return;
+  try {
+    get().setDevServer(id, await api.devServer(id));
+  } catch {
+    /* no dev command configured */
+  }
+}
+
+export async function setDevServerRunning(id: string, running: boolean): Promise<void> {
+  if (isLive()) {
+    const res = running ? await api.devServerStart(id) : await api.devServerStop(id);
+    // start/stop responses may omit `managed`; only a TanayOS-started server is managed
+    get().setDevServer(id, { ...res, managed: res.managed ?? running });
+    return;
+  }
+  await new Promise((r) => setTimeout(r, running ? 900 : 300));
+  get().setDevServer(id, running ? { running: true, url: "http://localhost:3000", pid: 51234, managed: true } : { running: false, url: null, pid: null, managed: false });
+}

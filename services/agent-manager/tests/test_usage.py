@@ -51,7 +51,7 @@ def test_windows_dedupe_and_by_project(tmp_path):
     ])
     # subagent file in a nested dir with a different message
     write(tmp_path / "projects" / "-w-a" / "s1" / "subagents" / "agent-x.jsonl",
-          [entry("m4", NOW - timedelta(minutes=5), out=50, cwd="/w/a-tanayos-wt/abc", sess="s1")])
+          [entry("m4", NOW - timedelta(minutes=5), out=50, cwd="/w/a-wt/abc", sess="s1")])
     proj = [ProjectConfig(id="alpha", name="A", path="/w/a")]
     m = monitor(tmp_path, l5=500, l7=1000, projects=proj)
     snap = asyncio.run(m.snapshot())

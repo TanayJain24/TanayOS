@@ -5,6 +5,8 @@ import { motion } from "framer-motion";
 import { ArrowRight, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import type { ChatMessage } from "@/lib/types";
+import { hasShipWorkflow } from "@/lib/ship";
+import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Markdown } from "./markdown";
 import { RouteChip } from "./route-chip";
@@ -19,7 +21,17 @@ async function handoff(url: string, prompt: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+/** Project id of the agent's project when that project uses the ship workflow. */
+function useShipProject(agentId: string | null, routeProject: string | null | undefined): string | null {
+  return useStore((s) => {
+    if (!agentId) return null;
+    const pid = s.agents.find((a) => a.id === agentId)?.project_id ?? routeProject ?? null;
+    return pid && hasShipWorkflow(s.shipConfigs[pid], s.ships[pid]) ? pid : null;
+  });
+}
+
 export function MessageItem({ message: m, prompt, compact }: { message: ChatMessage; prompt?: string; compact?: boolean }) {
+  const shipProject = useShipProject(m.agent_id, m.route?.project);
   if (m.role === "user") {
     return (
       <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex justify-end">
@@ -56,6 +68,14 @@ export function MessageItem({ message: m, prompt, compact }: { message: ChatMess
               className="inline-flex items-center gap-1 rounded-md border border-[#4ade80]/25 bg-[#4ade80]/[0.07] px-2 py-0.5 text-[11px] text-[#86efac] transition-colors hover:bg-[#4ade80]/15"
             >
               View agent <ArrowRight className="size-3" />
+            </Link>
+          )}
+          {shipProject && (
+            <Link
+              href={`/projects/${shipProject}`}
+              className="inline-flex items-center gap-1 rounded-md border border-[#a78bfa]/25 bg-[#a78bfa]/[0.07] px-2 py-0.5 text-[11px] text-[#c4b5fd] transition-colors hover:bg-[#a78bfa]/15"
+            >
+              Ship status <ArrowRight className="size-3" />
             </Link>
           )}
           {m.handoff_url && (

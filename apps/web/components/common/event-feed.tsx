@@ -17,6 +17,7 @@ const COLOR: Record<string, string> = {
   usage: "#facc15",
   git: "#ff8a5c",
   server: "#71717a",
+  ship: "#a78bfa",
 };
 
 function describe(e: TanayEvent): string {
@@ -42,6 +43,8 @@ function describe(e: TanayEvent): string {
       return s("message") || "commit";
     case "git.branch.created":
       return s("branch") || "branch created";
+    case "ship.updated":
+      return s("stage") ? `ship → ${s("stage").replace(/_/g, " ")}` : "ship updated";
     case "project.updated":
     case "project.created":
       return s("status") ? `status → ${s("status").toLowerCase()}` : s("name") || "updated";

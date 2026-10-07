@@ -16,6 +16,7 @@ import { EventFeed } from "@/components/common/event-feed";
 import { AgentRow } from "@/components/agents/agent-row";
 import { StartAgentDialog } from "@/components/agents/start-agent-dialog";
 import { TaskRow } from "@/components/tasks/task-row";
+import { ShipPanel } from "./ship-panel";
 
 export function ProjectDetail({ id }: { id: string }) {
   const project = useStore((s) => s.projects.find((p) => p.id === id));
@@ -106,6 +107,8 @@ export function ProjectDetail({ id }: { id: string }) {
           </Button>
         </div>
       </header>
+
+      <ShipPanel projectId={project.id} className="mb-4" />
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">

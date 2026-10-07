@@ -6,10 +6,24 @@
 
 import { api } from "./api";
 import { RECONNECT_PROBE_MS, WS_URL } from "./config";
-import { mockActivity, mockAgents, mockChat, mockId, mockModels, mockProjects, mockScript, mockTasks, mockUsage } from "./mock";
-import { notifyUsageWarning } from "./notify";
+import {
+  MOCK_CHECK_OUTPUT,
+  mockActivity,
+  mockAgents,
+  mockChat,
+  mockId,
+  mockModels,
+  mockProjects,
+  mockScript,
+  mockShipConfigs,
+  mockShipStates,
+  mockShipSteps,
+  mockTasks,
+  mockUsage,
+} from "./mock";
+import { notifyShipStage, notifyUsageWarning } from "./notify";
 import { applyEvent, isAgentActive, useStore } from "./store";
-import type { Agent, HelloMessage, TanayEvent } from "./types";
+import type { Agent, HelloMessage, Project, ShipConfig, ShipState, ShipStep, TanayEvent } from "./types";
 
 let ws: WebSocket | null = null;
 let probeTimer: ReturnType<typeof setInterval> | null = null;
@@ -76,8 +90,22 @@ async function goLive() {
     chat: [...val(chat, [])].sort((a, b) => (a.created_at < b.created_at ? -1 : 1)),
     models: val(models, []),
     outputs: {},
+    ships: {},
+    shipConfigs: {},
+    devServers: {},
   });
   openSocket();
+  void hydrateShips(projects.value);
+}
+
+/** There's no list endpoint for ship state, so ask each project (cheap; 404 = no ship workflow). */
+async function hydrateShips(projects: Project[]) {
+  await Promise.allSettled(
+    projects.map(async (p) => {
+      const ship = await api.ship(p.id);
+      if (ship && typeof ship === "object" && "stage" in ship) get().upsertShip(ship);
+    }),
+  );
 }
 
 function openSocket() {
@@ -96,8 +124,9 @@ function openSocket() {
       return;
     }
     if (parsed.type === "hello") {
-      const { projects, agents, usage } = (parsed as HelloMessage).data;
+      const { projects, agents, usage, ship } = (parsed as HelloMessage).data;
       get().set({ projects, agents, ...(usage ? { usage } : {}) });
+      if (ship) Object.values(ship).forEach((s) => get().upsertShip(s));
       return;
     }
     handleEvent(parsed as TanayEvent);
@@ -127,9 +156,27 @@ function scheduleReconnect() {
 }
 
 function handleEvent(e: TanayEvent) {
+  const shipId = e.type === "ship.updated" ? ((e.data as Partial<ShipState>)?.project_id ?? e.project_id) : null;
+  const prevStage = shipId ? get().ships[shipId]?.stage : undefined;
   const { stale } = applyEvent(e);
   if (e.type === "usage.warning") notifyUsageWarning(e.data ?? {});
+  if (shipId) {
+    const next = get().ships[shipId];
+    if (next && next.stage !== prevStage) {
+      notifyShipStage(next, get().projects.find((p) => p.id === shipId)?.name ?? shipId, get().shipConfigs[shipId]);
+      if (next.stage === "ready_to_push" && get().mode === "live") void refreshDevServer(shipId);
+    }
+  }
+  if (get().mode === "mock" && (e.type === "agent.completed" || e.type === "agent.failed")) mockShipAgentDone(e);
   if (get().mode === "live") stale.forEach(scheduleRefresh);
+}
+
+async function refreshDevServer(projectId: string) {
+  try {
+    get().setDevServer(projectId, await api.devServer(projectId));
+  } catch {
+    /* optional */
+  }
 }
 
 function scheduleRefresh(kind: "projects" | "agents" | "tasks") {
@@ -166,6 +213,9 @@ function goMock() {
     chat: mockChat(now),
     models: mockModels(),
     outputs: {},
+    ships: mockShipStates(now),
+    shipConfigs: mockShipConfigs(),
+    devServers: { pantheon: { running: false, url: null, pid: null, managed: false } },
   });
   scripts.clear();
   for (const a of agents) seedOutput(a);
@@ -199,6 +249,7 @@ export function registerMockAgent(a: Agent) {
   scripts.set(a.id, { lines: mockScript(a.task), pos: 0, seq: 0 });
   get().setOutputBacklog(a.id, []);
   emit({ type: "agent.started", project_id: a.project_id, agent_id: a.id, data: { task: a.task } });
+  if (a.project_id) mockShipAgentStarted(a);
 }
 
 export function mockEcho(agentId: string, text: string) {
@@ -214,6 +265,15 @@ function emit(partial: Omit<TanayEvent, "id" | "ts" | "task_id"> & { task_id?: s
 function startSim() {
   stopSim();
   let tick = 0;
+  // Let the seeded Pantheon agent finish after a bit so the ship pipeline can be seen walking through its stages.
+  later(16_000, () => {
+    const a = get().agents.find((x) => x.id === "agt_pan01");
+    if (a?.status !== "RUNNING") return;
+    const s = scripts.get(a.id);
+    emit({ type: "agent.output", project_id: a.project_id, agent_id: a.id, data: { chunk: "\r\n\u001b[32m✓ Done.\u001b[0m Committed on staging. Not pushed.\r\n", seq: s ? s.seq++ : undefined } });
+    get().upsertAgent({ id: a.id, status: "COMPLETED", finished_at: new Date().toISOString(), exit_code: 0, summary: "Timed rebuttal drill mode added and committed on staging." });
+    emit({ type: "agent.completed", project_id: a.project_id, agent_id: a.id, data: { status: "COMPLETED", exit_code: 0, summary: "Timed rebuttal drill mode committed on staging" } });
+  });
   simTimer = setInterval(() => {
     tick++;
     for (const a of get().agents) {
@@ -240,6 +300,160 @@ function startSim() {
 function stopSim() {
   if (simTimer) clearInterval(simTimer);
   simTimer = null;
+  shipTimers.forEach(clearTimeout);
+  shipTimers.clear();
+}
+
+/* ---------------------------- mock ship workflow ---------------------------- */
+
+const shipTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function later(ms: number, fn: () => void) {
+  const t = setTimeout(() => {
+    shipTimers.delete(t);
+    if (get().mode === "mock") fn();
+  }, ms);
+  shipTimers.add(t);
+}
+
+function patchShip(projectId: string, fn: (s: ShipState) => void) {
+  const cur = get().ships[projectId];
+  if (!cur) return;
+  const next: ShipState = { ...cur, steps: cur.steps.map((x) => ({ ...x })), queue: [...cur.queue] };
+  fn(next);
+  next.updated_at = new Date().toISOString();
+  emit({ type: "ship.updated", project_id: projectId, agent_id: next.agent_id, data: next as unknown as Record<string, unknown> });
+}
+
+function setStep(s: ShipState, name: string, status: ShipStep["status"], detail?: string) {
+  const step = s.steps.find((x) => x.name === name);
+  if (!step) return;
+  const ts = new Date().toISOString();
+  if (status === "running") {
+    step.started_at = ts;
+    step.finished_at = null;
+  } else if (status !== "pending") step.finished_at = ts;
+  else step.started_at = step.finished_at = null;
+  step.status = status;
+  if (detail !== undefined) step.detail = detail;
+}
+
+function mockShipAgentStarted(a: Agent) {
+  const config = get().shipConfigs[a.project_id!];
+  if (!config || config.use_worktree) return;
+  patchShip(a.project_id!, (s) => {
+    s.stage = "agent_running";
+    s.agent_id = a.id;
+    s.task_id = a.task_id;
+    s.steps = mockShipSteps(config, Date.now());
+    s.can_push = false;
+    s.can_promote = false;
+  });
+}
+
+function mockShipAgentDone(e: TanayEvent) {
+  const pid = e.project_id;
+  const ship = pid ? get().ships[pid] : undefined;
+  if (!pid || !ship || ship.agent_id !== e.agent_id || ship.stage !== "agent_running") return;
+  if (e.type === "agent.failed") {
+    patchShip(pid, (s) => {
+      setStep(s, "agent", "failed", "Agent exited with an error.");
+      s.stage = "failed";
+    });
+    return;
+  }
+  patchShip(pid, (s) => {
+    setStep(s, "agent", "ok", String((e.data as Record<string, unknown>)?.summary ?? "Agent finished."));
+    if (get().shipConfigs[pid]?.push_command) s.commits_ahead += 1;
+  });
+  mockRunChecks(pid);
+}
+
+/** Walk checks → dev server → ready_to_push. */
+export function mockRunChecks(pid: string) {
+  const config = get().shipConfigs[pid];
+  if (!config) return;
+  patchShip(pid, (s) => {
+    s.stage = "checking";
+    s.can_push = false;
+    for (const c of config.checks) setStep(s, c, "pending", "");
+    setStep(s, "dev server", "pending", "");
+    if (config.checks[0]) setStep(s, config.checks[0], "running", `$ ${config.checks[0]}`);
+  });
+  let t = 0;
+  config.checks.forEach((c, i) => {
+    t += 1600 + Math.random() * 900;
+    later(t, () =>
+      patchShip(pid, (s) => {
+        setStep(s, c, "ok", `$ ${c}\n${MOCK_CHECK_OUTPUT[c] ?? "ok"}`);
+        const nxt = config.checks[i + 1];
+        if (nxt) setStep(s, nxt, "running", `$ ${nxt}`);
+        else if (config.open_local_after) {
+          s.stage = "starting_server";
+          setStep(s, "dev server", "running", "$ npm run dev\nwaiting for http://localhost:3000 …");
+        } else finishChecks(s, config);
+      }),
+    );
+  });
+  if (!config.checks.length && !config.open_local_after) {
+    patchShip(pid, (s) => finishChecks(s, config));
+    return;
+  }
+  if (!config.open_local_after) return;
+  later(t + 1500, () => {
+    const url = "http://localhost:3000";
+    get().setDevServer(pid, { running: true, url, pid: 51234, managed: true });
+    patchShip(pid, (s) => {
+      setStep(s, "dev server", "ok", `$ npm run dev\n▲ Next.js ready on ${url}\n$ open ${url}`);
+      s.local_url = url;
+      finishChecks(s, config);
+    });
+  });
+}
+
+function finishChecks(s: ShipState, config: ShipConfig) {
+  if (config.push_command) {
+    s.stage = "ready_to_push";
+    s.can_push = s.commits_ahead > 0;
+  } else s.stage = "idle"; // nothing to push (e.g. not a git repo)
+}
+
+export function mockShipPush(pid: string): Promise<void> {
+  const config = get().shipConfigs[pid];
+  patchShip(pid, (s) => {
+    s.stage = "pushing";
+    s.can_push = false;
+    setStep(s, "push", "running", `$ ${config?.push_command ?? "git push"}`);
+  });
+  return new Promise((resolve) =>
+    later(1400, () => {
+      patchShip(pid, (s) => {
+        setStep(s, "push", "ok", `$ ${config?.push_command ?? "git push"}\nTo github.com:you/${pid}.git\n   3f1a9c2..8be04d7  ${config?.branch ?? "HEAD"} -> ${config?.branch ?? "main"}`);
+        s.stage = "pushed";
+        s.commits_ahead = 0;
+        s.can_promote = !!config?.promote_command;
+      });
+      resolve();
+    }),
+  );
+}
+
+export function mockShipPromote(pid: string): Promise<void> {
+  const config = get().shipConfigs[pid];
+  patchShip(pid, (s) => {
+    s.stage = "promoting";
+    s.can_promote = false;
+    setStep(s, "promote", "running", `$ ${config?.promote_command ?? "git push"}`);
+  });
+  return new Promise((resolve) =>
+    later(1600, () => {
+      patchShip(pid, (s) => {
+        setStep(s, "promote", "ok", `$ ${config?.promote_command ?? "git push"}\nTo github.com:you/${pid}.git\n   5d2e7a0..8be04d7  origin/staging -> main`);
+        s.stage = "promoted";
+      });
+      resolve();
+    }),
+  );
 }
 
 export { emit as emitMockEvent };

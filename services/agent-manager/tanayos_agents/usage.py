@@ -216,8 +216,8 @@ class ClaudeUsageMonitorImpl:
     def _project_key(self, cwd: str) -> str:
         for pid, ppath in self.project_paths:
             root = Path(ppath)
-            wt_parent = str(root.parent / f"{root.name}-tanayos-wt")
-            if cwd == ppath or cwd.startswith(ppath + os.sep) or cwd.startswith(wt_parent + os.sep):
+            wt_parents = (str(root.parent / f"{root.name}-wt"), str(root.parent / f"{root.name}-tanayos-wt"))
+            if cwd == ppath or cwd.startswith(ppath + os.sep) or any(cwd.startswith(w + os.sep) for w in wt_parents):
                 return pid
         return cwd or "unknown"
 

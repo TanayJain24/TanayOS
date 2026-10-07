@@ -3,8 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Clock, FileDiff, GitBranch, GitCommitHorizontal } from "lucide-react";
-import type { Project } from "@/lib/types";
+import { AlertTriangle, Clock, FileDiff, GitBranch, GitCommitHorizontal, Rocket } from "lucide-react";
+import type { Project, ShipStage } from "@/lib/types";
+import { SHIP_ATTENTION, SHIP_STAGE } from "@/lib/ship";
 import { PROJECT_STATUS_COLOR, relTime } from "@/lib/format";
 import { useNow } from "@/lib/use-now";
 
@@ -12,6 +13,9 @@ export interface NodeState {
   agents: number;
   failing: boolean;
   active: boolean;
+  ship?: ShipStage;
+  /** "pushed" only needs attention when there's a promote step still to do */
+  canPromote?: boolean;
 }
 
 const monogram = (name: string) => {
@@ -99,6 +103,14 @@ export function ProjectNode({
             {state.agents}
           </span>
         )}
+        {state.ship && SHIP_ATTENTION[state.ship] && (state.ship !== "pushed" || state.canPromote) && (
+          <span
+            className="absolute top-0 left-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#07080b] px-1.5 py-px font-mono text-[9px] leading-tight font-medium whitespace-nowrap text-black"
+            style={{ background: SHIP_STAGE[state.ship].color, boxShadow: `0 0 12px -2px ${SHIP_STAGE[state.ship].color}` }}
+          >
+            {SHIP_ATTENTION[state.ship]}
+          </span>
+        )}
         {state.failing && (
           <span className="absolute -top-1 -right-1 flex size-5 items-center justify-center rounded-full border border-[#07080b] bg-[#fb923c] text-black">
             <AlertTriangle className="size-3" />
@@ -128,12 +140,12 @@ export function ProjectNode({
         </div>
       </div>
 
-      <AnimatePresence>{hover && <HoverCard project={p} above={above} color={color} />}</AnimatePresence>
+      <AnimatePresence>{hover && <HoverCard project={p} above={above} color={color} ship={state.ship} />}</AnimatePresence>
     </motion.div>
   );
 }
 
-function HoverCard({ project: p, above, color }: { project: Project; above: boolean; color: string }) {
+function HoverCard({ project: p, above, color, ship }: { project: Project; above: boolean; color: string; ship?: ShipStage }) {
   const now = useNow();
   const g = p.git;
   return (
@@ -175,6 +187,11 @@ function HoverCard({ project: p, above, color }: { project: Project; above: bool
           <Row icon={<GitBranch className="size-3" />}>not a git repo</Row>
         )}
         <Row icon={<Clock className="size-3" />}>last activity {relTime(p.last_activity, now)}</Row>
+        {ship && ship !== "idle" && (
+          <Row icon={<Rocket className="size-3" />}>
+            <span style={{ color: SHIP_STAGE[ship].color }}>ship · {SHIP_STAGE[ship].label.toLowerCase()}</span>
+          </Row>
+        )}
       </dl>
     </motion.div>
   );

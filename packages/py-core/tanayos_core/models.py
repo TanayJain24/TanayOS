@@ -57,6 +57,19 @@ class CommandConfig(BaseModel):
     port: int | None = None
 
 
+class ShipConfig(BaseModel):
+    """How a finished agent's work gets checked, shown, and pushed. Pushes only ever happen
+    from an explicit user click in the UI (POST .../ship/push or .../ship/promote with confirm=true)."""
+    use_worktree: bool = False  # default: edit the project folder in place, like coding in it yourself (one session at a time)
+    branch: str | None = None  # required current branch when use_worktree is false (e.g. "staging")
+    pull_before_start: bool = False  # `git pull --ff-only` before each agent run
+    checks: list[str] = []  # run in order after the agent completes, e.g. ["npm run lint", "npm run typecheck"]
+    open_local_after: bool = False  # ensure `development` server is up and open it in the browser
+    push_command: str | None = None  # e.g. "git push origin staging" (user clicks "Push to staging")
+    promote_command: str | None = None  # e.g. "git push origin origin/staging:main" (needs push first + confirm)
+    promote_label: str = "Promote to main"
+
+
 class ProjectConfig(BaseModel):
     id: str
     name: str
@@ -71,6 +84,47 @@ class ProjectConfig(BaseModel):
     staging_url: str | None = None
     skills: list[str] = []
     color: str | None = None  # hex accent for the UI node
+    ship: ShipConfig = ShipConfig()
+
+
+ShipStage = Literal[
+    "idle",            # nothing pending
+    "queued",          # agent waiting for the project folder to free up
+    "agent_running",
+    "checking",        # running ship.checks
+    "checks_failed",
+    "starting_server",
+    "ready_to_push",   # checks passed, local server up; waiting for the user's "Push" click
+    "pushing",
+    "pushed",          # on the remote branch; waiting for the user to verify staging and promote
+    "promoting",
+    "promoted",
+    "failed",
+]
+
+
+class ShipStep(BaseModel):
+    name: str  # "pull", "agent", "npm run lint", "dev server", "push", "promote"
+    status: Literal["pending", "running", "ok", "failed", "skipped"] = "pending"
+    detail: str = ""  # last lines of output or an explanation
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class ShipState(BaseModel):
+    project_id: str
+    stage: ShipStage = "idle"
+    agent_id: str | None = None
+    task_id: str | None = None
+    steps: list[ShipStep] = []
+    local_url: str | None = None
+    commits_ahead: int = 0  # local branch vs its remote, so the user sees what a push would send
+    can_push: bool = False
+    can_promote: bool = False
+    queue: list[str] = []  # prompts waiting for the folder
+    branch: str | None = None  # ship.branch (what the folder must be on)
+    current_branch: str | None = None  # what `git rev-parse --abbrev-ref HEAD` says right now
+    updated_at: datetime = Field(default_factory=now)
 
 
 # ---------- Runtime entities (SQLite) ----------
@@ -250,6 +304,7 @@ EventType = Literal[
     "usage.claude", "usage.warning",
     "git.commit", "git.branch.created",
     "server.started", "server.stopped",
+    "ship.updated",
 ]
 
 

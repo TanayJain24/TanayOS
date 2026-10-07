@@ -33,12 +33,15 @@ raise `KeyError` for unknown ids and `AgentError` for invalid state.
 
 If the project path is a git repo and `use_worktree=True`, each agent gets its own worktree:
 
-- branch `tanayos/<agent-short-id>-<slug-of-prompt>` from the repo's current `HEAD`
-- path `<parent-of-repo>/<repo-name>-tanayos-wt/<agent-short-id>` (outside the repo, like `Pantheon-wt-*`)
+- branch `<slug-of-prompt>` (plain, e.g. `fix-reward-bug`; `-2`, `-3` on collision) from the repo's current `HEAD`
+- path `<parent-of-repo>/<repo-name>-wt/<branch>` (outside the repo). Nothing TanayOS-branded lands in the repo.
+
+Worktrees are opt-in: projects default to `ship.use_worktree: false` (in place, one session per folder).
 
 Non-git projects (or `use_worktree=False`) run in the project path directly; a second active agent in the
 same directory is refused. Worktrees are never auto-deleted. `cleanup_worktree()` only works for finished
-agents, only for worktrees TanayOS created (path pattern + `tanayos/` branch + listed by `git worktree list`),
+agents, only for worktrees TanayOS created (recorded in `data/agents/state.json`, and git must still list the path as a
+linked worktree on the recorded branch),
 refuses dirty worktrees unless `force=True`, and keeps the branch unless `delete_branch=True`.
 Written for git 2.15 (no `worktree remove`: we `rm -rf` + `git worktree prune`; branch via `rev-parse --abbrev-ref`).
 

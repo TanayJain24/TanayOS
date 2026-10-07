@@ -199,8 +199,7 @@ class ClaudeAgentManager:
         async with self._get_lock():
             root = await asyncio.to_thread(g.repo_root, path, gb)
             if root and use_worktree:
-                short = agent.id.split("-", 1)[-1]
-                wt = await asyncio.to_thread(g.create_worktree, root, short, slugify(prompt), gb)
+                wt = await asyncio.to_thread(g.create_worktree, root, slugify(prompt), gb)
                 rel = path.relative_to(root) if path != root else Path(".")
                 agent.working_directory = str((wt.path / rel).resolve())
                 agent.worktree_path = str(wt.path)
@@ -308,12 +307,11 @@ class ClaudeAgentManager:
             return a
         root, path = Path(rec.repo_root), Path(a.worktree_path)
         gb = self.settings.git_bin
-        if not g.is_tanayos_worktree(root, path, a.git_branch):
-            raise AgentError(f"refusing to remove {path}: not a TanayOS worktree")
-        listed = {str(Path(w["worktree"]).resolve()) for w in await asyncio.to_thread(g.list_worktrees, root, gb)
-                  if isinstance(w.get("worktree"), str)}
-        if path.exists() and str(path.resolve()) not in listed:
-            raise AgentError(f"refusing to remove {path}: git doesn't list it as a worktree")
+        # Safety comes from our own records (created_worktree + recorded path/branch in state.json),
+        # plus git agreeing it's a linked worktree on that branch — never from naming conventions.
+        if path.exists() and not await asyncio.to_thread(g.is_linked_worktree, root, path, a.git_branch, gb):
+            raise AgentError(f"refusing to remove {path}: git doesn't list it as a linked worktree on "
+                             f"branch {a.git_branch}")
         if any(r.agent.id != agent_id and r.agent.status in ACTIVE and r.agent.worktree_path == a.worktree_path
                for r in self._records.values()):
             raise AgentConflictError(f"another active agent uses {path}")
@@ -356,6 +354,15 @@ class ClaudeAgentManager:
         if rec.created_worktree:
             parts.append("## Workspace\n\nYou are working in an isolated git worktree on branch "
                          f"`{rec.agent.git_branch}`. Keep changes inside this directory. Do not push.")
+        elif rec.repo_root and rec.agent.git_branch:
+            # In-place run (no worktree): the user's own checkout, e.g. Pantheon on `staging`.
+            b = rec.agent.git_branch
+            parts.append(
+                "## Workspace\n\n"
+                f"Work in place on the current branch (`{b}`); don't create or switch branches. "
+                "Commit when done with a normal commit message. Do NOT push: the user will be asked "
+                "before any push. Follow the repository's CLAUDE.md."
+            )
         if not parts:
             return rec.user_prompt
         parts.append("## Task\n\n" + rec.user_prompt.strip())

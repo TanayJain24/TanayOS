@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { MessageSquare } from "lucide-react";
+import { MessageSquare, Rocket } from "lucide-react";
 import { useStore, selectRunningAgents } from "@/lib/store";
 import { Dot } from "@/components/common/status";
 import { UsagePill } from "./usage-pill";
@@ -15,6 +15,26 @@ export function Logo() {
       <circle cx="12" cy="12" r="2.2" fill="currentColor" />
       <circle cx="20.5" cy="8" r="1.3" fill="#7c9cff" />
     </svg>
+  );
+}
+
+function ReadyToPushPill() {
+  const ships = useStore((s) => s.ships);
+  const projects = useStore((s) => s.projects);
+  const ready = Object.values(ships).filter((s) => s.stage === "ready_to_push");
+  if (!ready.length) return null;
+  const first = projects.find((p) => p.id === ready[0].project_id);
+  const name = first?.name ?? ready[0].project_id;
+  return (
+    <Link
+      href={`/projects/${ready[0].project_id}`}
+      className="flex items-center gap-1.5 rounded-full border border-[#4ade80]/25 bg-[#4ade80]/[0.06] px-2.5 py-1 font-mono text-[11px] text-[#86efac] transition-colors hover:border-[#4ade80]/45 hover:bg-[#4ade80]/10"
+    >
+      <Rocket className="size-3" />
+      <span className="max-w-[9rem] truncate">{name}</span>
+      <span className="hidden text-[#86efac]/70 sm:inline">ready to push</span>
+      {ready.length > 1 && <span className="text-[#86efac]/60">+{ready.length - 1}</span>}
+    </Link>
   );
 }
 
@@ -36,6 +56,8 @@ export function TopBar() {
           <Dot color={running ? "#4ade80" : "#52525b"} pulse={running > 0} className="size-1.5 [&>span]:size-1.5" />
           <span className="tabular-nums">{running}</span> agent{running === 1 ? "" : "s"} running
         </Link>
+
+        <ReadyToPushPill />
 
         <div className="ml-auto flex items-center gap-2">
           <ConnectionBadge />

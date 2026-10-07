@@ -53,8 +53,9 @@ def test_lifecycle_in_worktree(tmp_path, fake_claude, git_repo, monkeypatch):
         a = await mgr.start(project=project(git_repo), prompt="Create hello.txt please",
                             task_id="task-1", skill_context="Use pytest.")
         assert a.status == AgentStatus.RUNNING
-        assert a.worktree_path and Path(a.worktree_path).parent.name == "myrepo-tanayos-wt"
-        assert a.git_branch.startswith("tanayos/") and "create-hello-txt-please" in a.git_branch
+        assert a.worktree_path and Path(a.worktree_path).parent.name == "myrepo-wt"
+        assert a.git_branch == "create-hello-txt-please"  # plain slug, no TanayOS branding
+        assert Path(a.worktree_path).name == a.git_branch
         a = await wait_done(mgr, a.id)
         assert a.status == AgentStatus.COMPLETED, a.summary
         assert a.exit_code == 0
@@ -124,8 +125,10 @@ def test_two_agents_get_separate_worktrees(tmp_path, fake_claude, git_repo, monk
     async def main():
         a = await mgr.start(project=project(git_repo), prompt="one")
         b = await mgr.start(project=project(git_repo), prompt="two")
-        assert a.worktree_path != b.worktree_path
-        await asyncio.gather(mgr.stop(a.id), mgr.stop(b.id))
+        c = await mgr.start(project=project(git_repo), prompt="One!")  # same slug -> suffixed
+        assert len({a.worktree_path, b.worktree_path, c.worktree_path}) == 3
+        assert (a.git_branch, b.git_branch, c.git_branch) == ("one", "two", "one-2")
+        await asyncio.gather(mgr.stop(a.id), mgr.stop(b.id), mgr.stop(c.id))
 
     asyncio.run(main())
 
@@ -270,3 +273,38 @@ def test_env_settings(monkeypatch):
     monkeypatch.setenv("CLAUDE_PERMISSION_MODE", "bypassPermissions")
     with pytest.raises(ValueError):
         AgentSettings.from_env()
+
+
+def test_in_place_workspace_note(tmp_path, fake_claude, git_repo, monkeypatch):
+    mgr, events = make(tmp_path, fake_claude, monkeypatch)
+
+    async def main():
+        a = await mgr.start(project=project(git_repo), prompt="tweak readme", use_worktree=False)
+        assert a.worktree_path is None
+        a = await wait_done(mgr, a.id)
+        assert a.status == AgentStatus.COMPLETED, a.summary
+        prompt = json.loads((tmp_path / "argv.json").read_text())["argv"][-1]
+        branch = git(git_repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        assert "## Workspace" in prompt and f"current branch (`{branch}`)" in prompt
+        assert "Do NOT push" in prompt and "CLAUDE.md" in prompt and "normal commit message" in prompt
+        assert "tanayos" not in prompt.lower()
+        assert (git_repo / "hello.txt").exists()  # edited in place
+        with pytest.raises(AgentError):
+            await mgr.cleanup_worktree(a.id)  # not a worktree TanayOS created
+
+    asyncio.run(main())
+
+
+def test_cleanup_refuses_untracked_or_moved_worktree(tmp_path, fake_claude, git_repo, monkeypatch):
+    mgr, events = make(tmp_path, fake_claude, monkeypatch)
+
+    async def main():
+        a = await mgr.start(project=project(git_repo), prompt="do it")
+        a = await wait_done(mgr, a.id)
+        # the recorded branch no longer matches what's checked out there -> refuse
+        git(a.worktree_path, "checkout", "-q", "-b", "someone-elses-branch")
+        with pytest.raises(AgentError):
+            await mgr.cleanup_worktree(a.id, force=True)
+        assert Path(a.worktree_path).exists()
+
+    asyncio.run(main())

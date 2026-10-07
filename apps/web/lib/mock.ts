@@ -8,6 +8,9 @@ import type {
   ModelInfo,
   Project,
   RouterDecision,
+  ShipConfig,
+  ShipState,
+  ShipStep,
   Task,
   TanayEvent,
 } from "./types";
@@ -34,7 +37,7 @@ export function mockProjects(now: number): Project[] {
       last_activity: iso(now - 40_000),
       active_agents: 1,
       active_tasks: 3,
-      git: { is_repo: true, branch: "feat/rebuttal-drills", changed_files: 7, ahead: 2, behind: 0, last_commit: "Add drill timer component" },
+      git: { is_repo: true, branch: "staging", changed_files: 7, ahead: 2, behind: 0, last_commit: "Add drill timer component" },
     },
     {
       id: "racing-ai",
@@ -49,7 +52,7 @@ export function mockProjects(now: number): Project[] {
       last_activity: iso(now - 3 * MIN),
       active_agents: 1,
       active_tasks: 2,
-      git: { is_repo: true, branch: "tanay/fitness-v3", changed_files: 3, ahead: 0, behind: 1, last_commit: "Normalize sensor rays" },
+      git: { is_repo: true, branch: "main", changed_files: 3, ahead: 0, behind: 1, last_commit: "Normalize sensor rays" },
     },
     {
       id: "racing-generations",
@@ -79,7 +82,7 @@ export function mockProjects(now: number): Project[] {
       last_activity: iso(now - 2 * HOUR),
       active_agents: 0,
       active_tasks: 1,
-      git: { is_repo: true, branch: "cv/iceberg-mesh", changed_files: 12, ahead: 4, behind: 2, last_commit: "WIP: point cloud stitching" },
+      git: { is_repo: false, branch: null, changed_files: 0, ahead: 0, behind: 0, last_commit: null },
     },
     {
       id: "tanayos",
@@ -113,7 +116,7 @@ export function mockAgents(now: number): Agent[] {
       task: "Add a timed rebuttal drill mode to the drills page",
       started_at: iso(now - 14 * MIN),
       finished_at: null,
-      git_branch: "feat/rebuttal-drills",
+      git_branch: "staging",
       worktree_path: null,
       exit_code: null,
       summary: null,
@@ -130,7 +133,7 @@ export function mockAgents(now: number): Agent[] {
       task: "Penalize wall contact in the fitness function and rerun 50 generations",
       started_at: iso(now - 6 * MIN),
       finished_at: null,
-      git_branch: "tanay/fitness-v3",
+      git_branch: "main",
       worktree_path: null,
       exit_code: null,
       summary: null,
@@ -164,7 +167,7 @@ export function mockAgents(now: number): Agent[] {
       task: "Fix OpenCV build on arm64 for the iceberg mesh pipeline",
       started_at: iso(now - 2.5 * HOUR),
       finished_at: iso(now - 2 * HOUR),
-      git_branch: "cv/iceberg-mesh",
+      git_branch: null,
       worktree_path: null,
       exit_code: 1,
       summary: "cmake could not find a compatible OpenCV for arm64.",
@@ -380,7 +383,7 @@ export function mockReply(
       task: message,
       started_at: iso(now),
       finished_at: null,
-      git_branch: project.git?.branch ?? "main",
+      git_branch: project.git?.branch ?? null,
       worktree_path: null,
       exit_code: null,
       summary: null,
@@ -484,3 +487,103 @@ new file mode 100644
 +
 +export const DEFAULT_TIMED: TimedConfig = { seconds: 90, autoSubmit: true }
 `;
+
+/* ------------------------------ ship workflow ------------------------------ */
+
+/** Mirrors the `ship:` blocks in projects/*.yaml. Every project edits in place; only Pantheon has staging → main. */
+export function mockShipConfigs(): Record<string, ShipConfig> {
+  const plain = (checks: string[], open_local_after = false): ShipConfig => ({
+    use_worktree: false,
+    branch: null,
+    pull_before_start: false,
+    checks,
+    open_local_after,
+    push_command: "git push origin HEAD",
+    promote_command: null,
+    promote_label: "Promote to main",
+  });
+  return {
+    pantheon: {
+      use_worktree: false,
+      branch: "staging",
+      pull_before_start: true,
+      checks: ["npm run lint", "npm run typecheck"],
+      open_local_after: true,
+      push_command: "git push origin staging",
+      promote_command: "git push origin origin/staging:main",
+      promote_label: "Promote staging → main (production)",
+    },
+    "racing-ai": plain(["python -m pytest -q"]),
+    "racing-generations": plain(["python -m pytest -q"]),
+    tanayos: plain(["npm run lint", "npm run typecheck"]),
+    // not a git repo: no checks, nothing to push
+    rov: { ...plain([]), push_command: null },
+  };
+}
+
+export const shipStep = (name: string, status: ShipStep["status"] = "pending", detail = "", now?: number): ShipStep => ({
+  name,
+  status,
+  detail,
+  started_at: status !== "pending" && now ? iso(now) : null,
+  finished_at: (status === "ok" || status === "failed" || status === "skipped") && now ? iso(now) : null,
+});
+
+/** Fresh pipeline for one agent run of a ship project. */
+export function mockShipSteps(config: ShipConfig, now: number, agentStatus: ShipStep["status"] = "running"): ShipStep[] {
+  return [
+    ...(config.branch ? [shipStep("branch", "ok", `on ${config.branch}`, now)] : []),
+    ...(config.pull_before_start ? [shipStep("pull", "ok", `$ git pull --ff-only\nAlready up to date.`, now)] : []),
+    shipStep("agent", agentStatus, "", now),
+    ...config.checks.map((c) => shipStep(c)),
+    ...(config.open_local_after ? [shipStep("dev server")] : []),
+    ...(config.push_command ? [shipStep("push")] : []),
+    ...(config.promote_command ? [shipStep("promote")] : []),
+  ];
+}
+
+export function mockShipStates(now: number): Record<string, ShipState> {
+  const configs = mockShipConfigs();
+  const idle = (project_id: string): ShipState => ({
+    project_id,
+    stage: "idle",
+    agent_id: null,
+    task_id: null,
+    steps: [],
+    local_url: null,
+    commits_ahead: 0,
+    can_push: false,
+    can_promote: false,
+    queue: [],
+    branch: configs[project_id]?.branch ?? null,
+    current_branch: project_id === "rov" ? null : project_id === "pantheon" ? "staging" : "main",
+    updated_at: iso(now),
+  });
+  return {
+    pantheon: {
+      ...idle("pantheon"),
+      stage: "agent_running",
+      agent_id: "agt_pan01",
+      task_id: "tsk_pan1",
+      steps: mockShipSteps(configs.pantheon, now - 14 * MIN),
+      commits_ahead: 2,
+      queue: ["Fix lesson card overflow on mobile"],
+    },
+    "racing-ai": {
+      ...idle("racing-ai"),
+      stage: "agent_running",
+      agent_id: "agt_rac01",
+      task_id: "tsk_rac1",
+      steps: mockShipSteps(configs["racing-ai"], now - 6 * MIN),
+    },
+    "racing-generations": idle("racing-generations"),
+    tanayos: idle("tanayos"),
+    rov: idle("rov"),
+  };
+}
+
+export const MOCK_CHECK_OUTPUT: Record<string, string> = {
+  "npm run lint": "> eslint\n\n✔ No ESLint warnings or errors",
+  "npm run typecheck": "> tsc --noEmit\n\nFound 0 errors.",
+  "python -m pytest -q": "........................                                  [100%]\n24 passed in 3.12s",
+};

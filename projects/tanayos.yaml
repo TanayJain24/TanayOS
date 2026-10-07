@@ -6,3 +6,6 @@ description: This command center.
 default_agent: claude-code
 skills: [git]
 color: "#c9c9d6"
+ship:
+  checks: [scripts/test.sh]
+  push_command: git push origin HEAD

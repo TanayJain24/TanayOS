@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 # pre-approved and — because nobody can answer a prompt in print mode — gets denied.
 DEFAULT_ALLOWED_TOOLS: list[str] = [
     "Read", "Edit", "MultiEdit", "Write", "Glob", "Grep", "LS", "NotebookEdit", "TodoWrite",
+    # subagents: one session per folder, but it may fan out its own helpers
+    "Agent", "Task",
     # tests / builds / package scripts
     "Bash(npm run *)", "Bash(npm test *)", "Bash(npm install *)", "Bash(npx *)",
     "Bash(pnpm *)", "Bash(yarn *)", "Bash(node *)", "Bash(tsc *)",

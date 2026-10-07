@@ -27,11 +27,17 @@ if mode == "ok":
         {"type": "text", "text": "I'll create the file."},
         {"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "hello.txt", "content": "hi"}},
         {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "pytest -q"}}]}})
-    with open("hello.txt", "w") as f:
+    with open("hello.txt", "a") as f:
         f.write("hi\n")
     if os.path.exists("README.md"):
         with open("README.md", "a") as f:
             f.write("changed by agent\n")
+    if os.environ.get("FAKE_CLAUDE_DELAY"):
+        time.sleep(float(os.environ["FAKE_CLAUDE_DELAY"]))
+    if os.environ.get("FAKE_CLAUDE_COMMIT"):  # local commit only; the fake never pushes
+        import subprocess
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "fake agent commit"], check=True)
     emit({"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "t1", "content": "File created"},
         {"type": "tool_result", "tool_use_id": "t2", "content": "3 passed\nall good"}]}})

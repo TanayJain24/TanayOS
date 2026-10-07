@@ -4,12 +4,14 @@ import { useMemo } from "react";
 import { motion } from "framer-motion";
 import { useStore, projectAgentCount, projectHasFailure } from "@/lib/store";
 import { useElementSize } from "@/lib/use-size";
+import { shipIsWarning } from "@/lib/ship";
 import { Core } from "./core";
 import { ProjectNode, type NodeState } from "./project-node";
 
 export function Orbit() {
   const projects = useStore((s) => s.projects);
   const agents = useStore((s) => s.agents);
+  const ships = useStore((s) => s.ships);
   const mode = useStore((s) => s.mode);
   const [ref, { width, height }] = useElementSize<HTMLDivElement>();
 
@@ -50,10 +52,13 @@ export function Orbit() {
     return projects.map((p, i) => {
       const angle = -Math.PI / 2 + (i * 2 * Math.PI) / n;
       const agentCount = projectAgentCount(agents, p.id);
+      const ship = ships[p.id]?.stage;
       const state: NodeState = {
         agents: agentCount,
-        failing: p.status === "BLOCKED" || projectHasFailure(agents, p.id),
+        failing: p.status === "BLOCKED" || projectHasFailure(agents, p.id) || shipIsWarning(ship),
         active: p.status === "ACTIVE",
+        ship,
+        canPromote: ships[p.id]?.can_promote,
       };
       return {
         p,
@@ -63,7 +68,7 @@ export function Orbit() {
         state,
       };
     });
-  }, [projects, agents, layout, n]);
+  }, [projects, agents, ships, layout, n]);
 
   const totalRunning = nodes.reduce((acc, n) => acc + n.state.agents, 0);
 

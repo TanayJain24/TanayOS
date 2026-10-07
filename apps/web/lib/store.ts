@@ -7,8 +7,11 @@ import type {
   AgentStatus,
   ChatMessage,
   ClaudeUsageSnapshot,
+  DevServerStatus,
   ModelInfo,
   Project,
+  ShipConfig,
+  ShipState,
   Task,
   TaskStatus,
   TanayEvent,
@@ -42,6 +45,11 @@ interface State {
   chat: ChatMessage[]; // oldest first
   chatPending: boolean;
   outputs: Record<string, OutputBuffer>;
+  /** ShipState keyed by project_id */
+  ships: Record<string, ShipState>;
+  /** projects/*.yaml `ship:` config keyed by project_id (when the server sends it) */
+  shipConfigs: Record<string, ShipConfig>;
+  devServers: Record<string, DevServerStatus>;
 
   set: (partial: Partial<State>) => void;
   upsertProject: (p: Partial<Project> & { id: string }) => void;
@@ -51,6 +59,9 @@ interface State {
   addChat: (m: ChatMessage) => void;
   setOutputBacklog: (agentId: string, chunks: string[], startSeq?: number) => void;
   appendOutput: (agentId: string, chunk: string, seq?: number) => void;
+  upsertShip: (state: ShipState) => void;
+  setShipConfig: (projectId: string, config: ShipConfig) => void;
+  setDevServer: (projectId: string, status: DevServerStatus) => void;
 }
 
 function upsert<T extends { id: string }>(list: T[], item: Partial<T> & { id: string }, prepend = false): T[] {
@@ -74,8 +85,21 @@ export const useStore = create<State>((set) => ({
   chat: [],
   chatPending: false,
   outputs: {},
+  ships: {},
+  shipConfigs: {},
+  devServers: {},
 
   set: (partial) => set(partial),
+
+  upsertShip: (state) =>
+    set((s) => {
+      const prev = s.ships[state.project_id];
+      // ignore out-of-order updates
+      if (prev && prev.updated_at && state.updated_at && state.updated_at < prev.updated_at) return s;
+      return { ships: { ...s.ships, [state.project_id]: state } };
+    }),
+  setShipConfig: (projectId, config) => set((s) => ({ shipConfigs: { ...s.shipConfigs, [projectId]: config } })),
+  setDevServer: (projectId, status) => set((s) => ({ devServers: { ...s.devServers, [projectId]: status } })),
 
   upsertProject: (p) => set((s) => ({ projects: upsert(s.projects, p) })),
   upsertAgent: (a) => set((s) => ({ agents: upsert(s.agents, a, true) })),
@@ -143,6 +167,18 @@ export function applyEvent(e: TanayEvent): { stale: ("projects" | "agents" | "ta
 
   if (e.type === "agent.output") {
     if (e.agent_id && typeof d.chunk === "string") s.appendOutput(e.agent_id, d.chunk, typeof d.seq === "number" ? d.seq : undefined);
+    return { stale };
+  }
+
+  if (e.type === "ship.updated") {
+    const raw: unknown = looksLike(d.ship, ["project_id", "stage"]) ? d.ship : d;
+    const ship = (looksLike(raw, ["project_id", "stage"]) ? raw : null) as ShipState | null;
+    if (ship) {
+      const prev = s.ships[ship.project_id];
+      s.upsertShip({ ...ship, steps: ship.steps ?? [], queue: ship.queue ?? [] });
+      // Step output streams as ship.updated too; only log stage changes in the activity feed.
+      if (!prev || prev.stage !== ship.stage) s.pushEvent({ ...e, project_id: e.project_id ?? ship.project_id, data: { stage: ship.stage } });
+    }
     return { stale };
   }
 

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Play } from "lucide-react";
+import { toast } from "sonner";
 import { startAgent } from "@/lib/actions";
 import { notifyError } from "@/lib/notify";
 import { useStore } from "@/lib/store";
@@ -32,10 +33,15 @@ export function StartAgentDialog({
     if (!prompt.trim() || !target) return;
     setBusy(true);
     try {
-      const agent = await startAgent(target, prompt.trim(), worktree);
+      const res = await startAgent(target, prompt.trim(), worktree);
       onOpenChange(false);
       setPrompt("");
-      router.push(`/agents/${agent.id}`);
+      if ("queued" in res) {
+        toast.message(`Queued #${res.position}`, {
+          description: `${project?.name ?? "This project"} already has an agent editing the folder. This starts when it frees up.`,
+        });
+        router.push(`/projects/${target}`);
+      } else router.push(`/agents/${res.id}`);
     } catch (err) {
       notifyError("Couldn't start agent", err);
     } finally {

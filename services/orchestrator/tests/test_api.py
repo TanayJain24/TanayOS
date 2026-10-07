@@ -41,7 +41,9 @@ def test_project_list_with_git(client):
 def test_project_detail_patch_and_create(client, env):
     r = client.get("/api/projects/demo")
     assert r.status_code == 200
-    assert set(r.json()) == {"project", "agents", "tasks", "activity"}
+    assert set(r.json()) == {"project", "agents", "tasks", "activity", "ship", "ship_config"}
+    assert r.json()["ship"]["project_id"] == "demo"  # in place is the default for every project
+    assert r.json()["ship"]["current_branch"] in ("master", "main")
     assert client.get("/api/projects/nope").status_code == 404
 
     r = client.patch("/api/projects/demo", json={"status": "PAUSED", "description": "new desc"})

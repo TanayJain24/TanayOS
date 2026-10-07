@@ -8,3 +8,6 @@ development: {command: .venv/bin/python main.py, port: 8000}
 testing: {command: .venv/bin/python -m pytest -q}
 skills: [racing-ai, git]
 color: "#ff8a5c"
+ship:
+  checks: [.venv/bin/python -m pytest -q]
+  push_command: git push origin HEAD

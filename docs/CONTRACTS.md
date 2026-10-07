@@ -93,3 +93,52 @@ Anthropic doesn't publish exact plan limits; these are self-calibrated estimates
 - Image: Gemini API vision → local `qwen2.5vl:7b` (if pulled) → handoff: reply text explains + `handoff_url="https://chatgpt.com/"`.
 - Daily Gemini request count tracked in SQLite; stop at `GEMINI_DAILY_LIMIT` (default 200) and fall through.
 - No scraping or automating the ChatGPT/Gemini consumer web apps.
+
+## Ship workflow (per-project `ship:` in projects/*.yaml → `ShipConfig`)
+
+Pantheon uses it: the agent edits `TanayCoding/Pantheon` directly on `staging` (no worktree), and Pantheon's
+own CLAUDE.md is in force because Claude Code runs in that folder.
+
+Flow, driven by the orchestrator's `ShipService`, which is deterministic with no LLM involved:
+1. Coding task for a project with `use_worktree: false`. If an agent is already active in that folder, the
+   prompt joins `ShipState.queue` (stage `queued`) and starts when the folder frees up.
+2. Pre-flight: current branch must equal `ship.branch` (otherwise fail with a clear message; never auto-checkout
+   over uncommitted work). If `pull_before_start`, run `git pull --ff-only`; on failure stop and report.
+3. Start the agent with `use_worktree=False`. Prompt includes: "Commit your work on `<branch>`. Do NOT push.
+   TanayOS will ask the user before any push." The one Claude session may spawn its own subagents.
+4. On `agent.completed`: run each `ship.checks` command in the project folder (stage `checking`); stream output as
+   `ship.updated` step details. Any failure → `checks_failed` (user can re-run checks or start a fix agent).
+5. If `open_local_after`: if nothing listens on `development.port`, start `development.command` as a managed
+   process (not tied to the agent), wait until `http://localhost:<port>` responds (timeout 120s), then run
+   `open http://localhost:<port>`. `local_url` set. Stage `ready_to_push`, `can_push` = commits_ahead > 0.
+6. `POST /api/projects/{id}/ship/push {confirm: true}` (from the user's click only): re-verify branch, run
+   `push_command`. Stage `pushed`, `can_promote` true.
+7. `POST /api/projects/{id}/ship/promote {confirm: true, verified_staging: true}`: only allowed when stage is
+   `pushed` (or local branch == origin/branch after `git fetch`), never force. Runs `promote_command`.
+   Stage `promoted`.
+Agents never push. Their allowed tools have no `git push`, and pushes only happen through these two endpoints.
+
+REST:
+| GET | `/projects/{id}/ship` | | `ShipState` |
+| POST | `/projects/{id}/ship/checks` | | re-run checks → `ShipState` |
+| POST | `/projects/{id}/ship/push` | `{confirm: true}` | `ShipState` (400 without confirm) |
+| POST | `/projects/{id}/ship/promote` | `{confirm: true, verified_staging: true}` | `ShipState` |
+| POST | `/projects/{id}/dev-server/start` / `stop` | | `{running, url, pid}` |
+| GET | `/projects/{id}/dev-server` | | `{running, url, pid, managed: bool}` |
+
+WS: `ship.updated` data = `ShipState`. Project detail response gains `ship: ShipState | null`.
+
+Implementation notes (orchestrator `ship.py` / `devserver.py`):
+- In place is the default for every project. `POST /api/agents` for an in-place project returns the `Agent` (200) when it
+  started, `202 {queued: true, position, task_id, ship: ShipState}` when queued, `409 {detail}` when pre-flight failed
+  (wrong branch, pull failed), `503` when the agent manager isn't loaded.
+- `ShipState` also carries `branch` (ship.branch) and `current_branch` (live `git rev-parse --abbrev-ref HEAD`; null for
+  non-git folders). GET `/ship` refreshes `current_branch` and `commits_ahead` locally (no network).
+- Queue drains after the previous run's checks/dev-server step finish (never two sessions in a folder at once).
+- Non-git folders: branch/pull/commits steps are `skipped`; push is unavailable. No `branch` set → no branch rule.
+- Push/promote: 400 without the confirm flags; 409 with a message when preconditions fail; a failed git push returns
+  200 with the `push`/`promote` step `failed` (stage back to `ready_to_push` / `pushed`). Commands containing force,
+  delete, mirror, `+refspec` or `--no-verify` are rejected. `can_promote` needs a `promote_command`.
+- Dev server: `{running, url, pid, managed, listening, log}`; `stop` only kills servers TanayOS started; on orchestrator
+  shutdown managed servers stop, user-started ones are left alone. `TANAYOS_NO_OPEN=1` disables `open`.
+- Hello WS payload gains `ship: {project_id: ShipState}`.

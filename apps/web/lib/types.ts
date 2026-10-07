@@ -34,6 +34,73 @@ export interface Project {
 
 export interface CommandConfig { command: string; port: number | null }
 
+/** How a finished agent's work gets checked, shown, and pushed (projects/*.yaml `ship:`).
+ *  Pushes only ever happen from an explicit user click (POST .../ship/push or .../ship/promote). */
+export interface ShipConfig {
+  use_worktree: boolean;
+  branch: string | null;
+  pull_before_start: boolean;
+  checks: string[];
+  open_local_after: boolean;
+  push_command: string | null;
+  promote_command: string | null;
+  promote_label: string;
+}
+
+export type ShipStage =
+  | "idle"
+  | "queued"
+  | "agent_running"
+  | "checking"
+  | "checks_failed"
+  | "starting_server"
+  | "ready_to_push"
+  | "pushing"
+  | "pushed"
+  | "promoting"
+  | "promoted"
+  | "failed";
+
+export type ShipStepStatus = "pending" | "running" | "ok" | "failed" | "skipped";
+
+export interface ShipStep {
+  name: string; // "pull", "agent", "npm run lint", "dev server", "push", "promote"
+  status: ShipStepStatus;
+  detail: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ShipState {
+  project_id: string;
+  stage: ShipStage;
+  agent_id: string | null;
+  task_id: string | null;
+  steps: ShipStep[];
+  local_url: string | null;
+  commits_ahead: number;
+  can_push: boolean;
+  can_promote: boolean;
+  queue: string[];
+  branch: string | null; // ship.branch (required branch), null = whatever is checked out
+  current_branch: string | null; // actual `git rev-parse --abbrev-ref HEAD`
+  updated_at: string;
+  /** Optional (UI asks the backend for these so dialogs can show the exact commands). */
+  push_command?: string | null;
+  promote_command?: string | null;
+  promote_label?: string | null;
+  checks?: string[];
+}
+
+export interface DevServerStatus {
+  running: boolean;
+  url: string | null;
+  pid: number | null;
+  managed: boolean; // true only if TanayOS started it (only then can it stop it)
+  listening?: boolean;
+  log?: string | null;
+}
+
 export interface ProjectConfig {
   id: string;
   name: string;
@@ -48,6 +115,7 @@ export interface ProjectConfig {
   staging_url?: string | null;
   skills?: string[];
   color?: string | null;
+  ship?: ShipConfig;
 }
 
 export interface Task {
@@ -177,7 +245,8 @@ export type EventType =
   | "chat.message"
   | "usage.claude" | "usage.warning"
   | "git.commit" | "git.branch.created"
-  | "server.started" | "server.stopped";
+  | "server.started" | "server.stopped"
+  | "ship.updated";
 
 export interface TanayEvent {
   id: string;
@@ -191,5 +260,10 @@ export interface TanayEvent {
 
 export interface HelloMessage {
   type: "hello";
-  data: { projects: Project[]; agents: Agent[]; usage: ClaudeUsageSnapshot | null };
+  data: {
+    projects: Project[];
+    agents: Agent[];
+    usage: ClaudeUsageSnapshot | null;
+    ship?: Record<string, ShipState>; // keyed by project id, ship-enabled projects only
+  };
 }
