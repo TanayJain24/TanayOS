@@ -30,20 +30,16 @@ _SYSTEM = (
     "- file_organization: organize/sort/clean up files or folders\n"
     "- research: multi-source research or comparison\n"
     "project = one of the project ids below, or \"none\".\n"
-    "confidence = 0..1. reason = max 12 words. task_title = short imperative title for coding_task, else \"\".\n"
     "Projects:\n{projects}"
 )
 
 _FEW_SHOT: list[tuple[str, dict]] = [
     ("the leaderboard page in pantheon loads slowly, can you look into it",
-     {"intent": "coding_task", "project": "pantheon", "confidence": 0.85,
-      "reason": "performance fix in Pantheon", "task_title": "Speed up leaderboard page"}),
+     {"intent": "coding_task", "project": "pantheon"}),
     ("how does the reward function in racing generations work?",
-     {"intent": "simple_question", "project": "racing-generations", "confidence": 0.8,
-      "reason": "question about project code", "task_title": ""}),
+     {"intent": "simple_question", "project": "racing-generations"}),
     ("who won the 2018 world cup",
-     {"intent": "general_question", "project": "none", "confidence": 0.95,
-      "reason": "world knowledge", "task_title": ""}),
+     {"intent": "general_question", "project": "none"}),
 ]
 
 
@@ -62,11 +58,10 @@ def _schema(projects: list[ProjectConfig]) -> dict:
         "properties": {
             "intent": {"type": "string", "enum": INTENTS},
             "project": {"type": "string", "enum": [p.id for p in projects] + ["none"]},
-            "confidence": {"type": "number"},
-            "reason": {"type": "string"},
-            "task_title": {"type": "string"},
         },
-        "required": ["intent", "project", "confidence", "reason", "task_title"],
+        # Only two short fields: on an M1, every generated token costs ~0.1-0.2s, so the title and
+        # reason are derived deterministically instead of generated.
+        "required": ["intent", "project"],
     }
 
 
@@ -94,10 +89,15 @@ class HybridRouter:
             return llm
         return self._fallback(message, projects, rules, has_image=has_image)
 
-    # ---- llm ----
-    async def _ask_llm(
-        self, message: str, projects: list[ProjectConfig], *, has_image: bool
-    ) -> RouterDecision | None:
+    async def warm(self, projects: list[ProjectConfig]) -> None:
+        """Load the model and prime Ollama's prompt cache with the (fixed) system prompt + examples,
+        so the first real message doesn't pay model load + full prompt evaluation."""
+        try:
+            await self.provider.classify_messages(self._messages("hi", projects), _schema(projects))
+        except Exception as exc:
+            print(f"[model-router] warm-up skipped: {exc!r}")
+
+    def _messages(self, message: str, projects: list[ProjectConfig]) -> list[dict[str, Any]]:
         msgs: list[dict[str, Any]] = [
             {"role": "system", "content": _SYSTEM.format(projects=_project_lines(projects))}
         ]
@@ -105,7 +105,13 @@ class HybridRouter:
             msgs.append({"role": "user", "content": q})
             msgs.append({"role": "assistant", "content": json.dumps(a)})
         msgs.append({"role": "user", "content": message[:1500]})
+        return msgs
 
+    # ---- llm ----
+    async def _ask_llm(
+        self, message: str, projects: list[ProjectConfig], *, has_image: bool
+    ) -> RouterDecision | None:
+        msgs = self._messages(message, projects)
         t0 = time.perf_counter()
         try:
             raw = await self.provider.classify_messages(msgs, _schema(projects))
@@ -133,7 +139,7 @@ class HybridRouter:
         if mentioned is not None:
             project = mentioned
         try:
-            conf = max(0.0, min(1.0, float(raw.get("confidence", 0.6))))
+            conf = max(0.0, min(1.0, float(raw.get("confidence", 0.7))))
         except (TypeError, ValueError):
             conf = 0.6
         reason = str(raw.get("reason") or "").strip()[:120] or "classified by local model"

@@ -47,7 +47,7 @@ class Settings:
     local_model: str = "qwen3:8b"
     local_vision_model: str = "qwen2.5vl:7b"
     embed_model: str = ""  # empty -> local_model
-    ollama_keep_alive: str = "15m"  # keep qwen3 warm between chats; M1 16GB can hold one 8B model
+    ollama_keep_alive: str = "2h"  # keep qwen3 loaded between chats (~5.6 GB RAM); reload costs ~25s on an M1
     ollama_num_ctx: int = 4096
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"

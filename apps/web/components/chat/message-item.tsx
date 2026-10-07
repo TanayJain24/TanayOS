@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { ArrowRight, ExternalLink } from "lucide-react";
+import { ArrowRight, ExternalLink, Play } from "lucide-react";
+import { useState } from "react";
 import { toast } from "sonner";
 import type { ChatMessage } from "@/lib/types";
+import { sendChat } from "@/lib/actions";
 import { hasShipWorkflow } from "@/lib/ship";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -32,6 +34,7 @@ function useShipProject(agentId: string | null, routeProject: string | null | un
 
 export function MessageItem({ message: m, prompt, compact }: { message: ChatMessage; prompt?: string; compact?: boolean }) {
   const shipProject = useShipProject(m.agent_id, m.route?.project);
+  const [used, setUsed] = useState(false);
   if (m.role === "user") {
     return (
       <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex justify-end">
@@ -77,6 +80,19 @@ export function MessageItem({ message: m, prompt, compact }: { message: ChatMess
             >
               Ship status <ArrowRight className="size-3" />
             </Link>
+          )}
+          {m.suggested_command && (
+            <button
+              type="button"
+              disabled={used}
+              onClick={() => {
+                setUsed(true);
+                void sendChat(m.suggested_command!);
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-[#7c9cff]/30 bg-[#7c9cff]/10 px-2 py-0.5 text-[11px] text-[#b4c6ff] transition-colors hover:bg-[#7c9cff]/20 disabled:opacity-40"
+            >
+              <Play className="size-3" /> {used ? "Started" : (m.suggested_label ?? "Run")}
+            </button>
           )}
           {m.handoff_url && (
             <button

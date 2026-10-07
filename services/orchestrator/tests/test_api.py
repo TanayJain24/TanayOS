@@ -209,6 +209,9 @@ def test_coding_task_with_agent_manager(client):
     r = client.post("/api/chat", json={"message": "fix the login bug in sandbox"})
     body = r.json()
     assert body["route"]["intent"] == "coding_task", body
+    # not a confident rules decision (keyword fallback) -> ask first, don't launch
+    assert body["agent_id"] is None and body["suggested_command"].startswith("/start demo ")
+    body = client.post("/api/chat", json={"message": body["suggested_command"]}).json()
     assert body["provider"] == "claude_code" and body["agent_id"]
     agent_id = body["agent_id"]
     assert "Demo skill" in fake.last_skill_context

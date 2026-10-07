@@ -303,13 +303,22 @@ class ChatService:
                 f"Say it again with a project name, or use `/start <project> <prompt>`. Projects: {names}",
                 route=decision,
             )
+        start_cmd = f"/start {cfg.id} {req.message.strip()}"
         if decision.risk.value == "high":
             # Deletes, prod pushes, credentials: never launch from free text. An explicit /start is the confirmation.
             return self._reply(
                 req,
                 f"This looks **high risk** ({decision.reason or 'delete / production / credentials'}), so I didn't "
-                f"start an agent. If you're sure, run:\n\n`/start {cfg.id} {req.message.strip()}`",
-                route=decision,
+                f"start an agent. If you're sure, run:\n\n`{start_cmd}`",
+                route=decision, suggested_command=start_cmd, suggested_label=f"Start anyway on {cfg.name}",
+            )
+        if decision.decided_by != "rules" or decision.confidence < 0.8:
+            # Only clear-cut coding requests start on their own; guesses ("X looks weird") ask first.
+            return self._reply(
+                req,
+                f"Sounds like a coding task for **{cfg.name}**: _{decision.task_title or req.message.strip()}_. "
+                f"Start Claude on it?",
+                route=decision, suggested_command=start_cmd, suggested_label=f"Start Claude on {cfg.name}",
             )
         return await self._launch(req, cfg, req.message, decision.task_title, decision.skills or cfg.skills, decision)
 

@@ -239,6 +239,8 @@ class ChatMessage(BaseModel):
     provider: str | None = None  # "ollama:qwen3:8b" | "gemini:<model>" | "system" | "claude_code"
     agent_id: str | None = None  # set if this message launched an agent
     handoff_url: str | None = None  # e.g. "https://chatgpt.com/" when we hand off to ChatGPT
+    suggested_command: str | None = None  # e.g. "/start pantheon fix X": UI shows a button that sends it
+    suggested_label: str | None = None  # button text, e.g. "Start Claude on Pantheon"
 
 
 # ---------- Usage ----------

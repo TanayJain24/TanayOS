@@ -166,6 +166,8 @@ export interface ChatMessage {
   provider: string | null;
   agent_id: string | null;
   handoff_url: string | null;
+  suggested_command?: string | null;
+  suggested_label?: string | null;
 }
 
 export interface UsageRecord {

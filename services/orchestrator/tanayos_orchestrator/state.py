@@ -64,6 +64,8 @@ class Orchestrator:
         self._unsubscribe_ship = self.bus.subscribe(self.ship.on_event)
         if self.components.get("usage_monitor") != "fallback":
             self._bg.append(asyncio.create_task(self._run_usage_monitor()))
+        if hasattr(self.router, "warm"):  # load qwen + prime its prompt cache before the first message
+            self._bg.append(asyncio.create_task(self.router.warm(self.project_configs())))
         await self.bus.publish(Event(type="server.started", data={"components": self.components}))
 
     async def shutdown(self) -> None:
