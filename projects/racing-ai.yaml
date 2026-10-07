@@ -1,7 +1,7 @@
 id: racing-ai
 name: Racing AI
 path: ~/code/EvoRacingSim
-aliases: [racing, racing ai, evo, evoracingsim, torcs, simulator, driving sim, sim]
+aliases: [racing, racing ai, evo, evoracingsim, torcs, simulator, driving sim, sim, 3d race, race the ai, race against the ai, ai race, human race]
 description: TORCS-based evolutionary racing simulator (Docker TORCS containers, noVNC view on 6080).
 default_agent: claude-code
 development: {command: .venv/bin/python main.py, port: 8000}
@@ -10,4 +10,6 @@ skills: [racing-ai, git]
 color: "#ff8a5c"
 ship:
   checks: [.venv/bin/python -m pytest -q]
+  open_local_after: true
   push_command: git push origin HEAD
+staging_url: http://localhost:8000

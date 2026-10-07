@@ -93,7 +93,8 @@ class HybridRouter:
         """Load the model and prime Ollama's prompt cache with the (fixed) system prompt + examples,
         so the first real message doesn't pay model load + full prompt evaluation."""
         try:
-            await self.provider.classify_messages(self._messages("hi", projects), _schema(projects))
+            # loading the model from disk can take longer than a normal routing call
+            await self.provider.classify_messages(self._messages("hi", projects), _schema(projects), timeout=180)
         except Exception as exc:
             print(f"[model-router] warm-up skipped: {exc!r}")
 

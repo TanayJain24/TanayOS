@@ -41,7 +41,10 @@ class GeminiClient:
     ) -> None:
         self.settings = settings
         self.state = state
-        self.model = settings.gemini_model
+        # GEMINI_MODEL may be a comma-separated list, tried in order: free-tier models are often
+        # overloaded (503) or retired for new keys (404), so one model name isn't reliable.
+        self.models = [m.strip() for m in settings.gemini_model.split(",") if m.strip()]
+        self.model = self.models[0] if self.models else ""
         self._transport = transport
 
     @property
@@ -77,23 +80,35 @@ class GeminiClient:
         if max_output_tokens:
             body["generationConfig"] = {"maxOutputTokens": max_output_tokens}
 
-        url = f"{self.settings.gemini_base_url.rstrip('/')}/v1beta/models/{self.model}:generateContent"
+        r, model, errors, rate_limited = None, "", [], 0
         t0 = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(
-                transport=self._transport, timeout=httpx.Timeout(self.settings.answer_timeout_s, connect=5.0)
-            ) as c:
-                r = await c.post(url, json=body, headers={"x-goog-api-key": self.settings.gemini_api_key})
-        except httpx.HTTPError as exc:
-            raise GeminiError(f"Gemini request failed: {exc!r}") from exc
+        for model in self.models:
+            url = f"{self.settings.gemini_base_url.rstrip('/')}/v1beta/models/{model}:generateContent"
+            try:
+                async with httpx.AsyncClient(
+                    transport=self._transport,
+                    timeout=httpx.Timeout(self.settings.gemini_model_timeout_s, connect=5.0),
+                ) as c:
+                    resp = await c.post(url, json=body, headers={"x-goog-api-key": self.settings.gemini_api_key})
+            except httpx.HTTPError as exc:
+                errors.append(f"{model}: {exc!r}")
+                continue
+            self.state.count_gemini_request()  # it reached Google, so it counts against the free tier
+            if resp.status_code < 400:
+                r = resp
+                break
+            if resp.status_code == 429:
+                rate_limited += 1
+            errors.append(f"{model}: HTTP {resp.status_code} {_err_msg(resp)[:120]}")
+            if resp.status_code not in (404, 429, 500, 502, 503, 504):
+                break  # a real request error (400/403): other models won't fix it
         latency = int((time.perf_counter() - t0) * 1000)
-        self.state.count_gemini_request()  # it reached Google, so it counts against the free tier
-
-        if r.status_code == 429:
-            self.state.mark_gemini_exhausted()
-            raise GeminiUnavailable("Gemini quota exhausted (HTTP 429)")
-        if r.status_code >= 400:
-            raise GeminiError(f"Gemini HTTP {r.status_code}: {_err_msg(r)}")
+        if r is None:
+            if self.models and rate_limited == len(self.models):
+                self.state.mark_gemini_exhausted()
+                raise GeminiUnavailable("Gemini quota exhausted (HTTP 429 on every model)")
+            raise GeminiError("Gemini failed: " + "; ".join(errors))
+        self.model = model
         try:
             data = r.json()
         except ValueError as exc:

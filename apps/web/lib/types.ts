@@ -71,6 +71,26 @@ export interface ShipStep {
   finished_at: string | null;
 }
 
+export interface ReportItem {
+  title: string; // e.g. "Race the AI: countdown never starts"
+  detail: string; // what was changed / why
+  files: string[];
+  how_to_verify: string; // concrete steps to check it on staging / localhost
+  blocker: string; // for not_fixed items: what stopped it / what's needed
+  checked: boolean; // user ticked it off while verifying
+}
+
+/** Parsed from the ```ship-report JSON block Claude ends with. `commits` are filled by TanayOS from git. */
+export interface ShipReport {
+  summary: string;
+  fixed: ReportItem[];
+  not_fixed: ReportItem[];
+  notes: string[];
+  commits: string[]; // "abc1234 Fix countdown"
+}
+
+export interface ShipLink { label: string; url: string }
+
 export interface ShipState {
   project_id: string;
   stage: ShipStage;
@@ -85,6 +105,12 @@ export interface ShipState {
   branch: string | null; // ship.branch (required branch), null = whatever is checked out
   current_branch: string | null; // actual `git rev-parse --abbrev-ref HEAD`
   updated_at: string;
+  /** Claude's end-of-run report (fixed / not fixed / notes / commits). Optional for older servers. */
+  report?: ShipReport | null;
+  /** [{label, url}] shown after push: staging URL, localhost. */
+  links?: ShipLink[];
+  /** Files the user had modified before the agent started. */
+  preexisting_changes?: string[];
   /** Optional (UI asks the backend for these so dialogs can show the exact commands). */
   push_command?: string | null;
   promote_command?: string | null;
@@ -131,6 +157,30 @@ export interface Task {
   related_files: string[];
 }
 
+export interface TodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+export interface SubagentInfo {
+  id: string; // the Agent/Task tool_use id
+  description: string;
+  status: "running" | "completed" | "failed";
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+/** Derived live from Claude's stream-json: TodoWrite gives the plan, Agent/Task tool calls give subagents. */
+export interface AgentProgress {
+  todos: TodoItem[];
+  done: number;
+  total: number;
+  percent: number | null; // null until Claude writes a todo list
+  current: string | null; // in_progress todo, else the latest tool activity
+  subagents: SubagentInfo[];
+  tool_calls: number;
+}
+
 export interface Agent {
   id: string;
   type: "claude_code" | "shell";
@@ -147,6 +197,8 @@ export interface Agent {
   worktree_path: string | null;
   exit_code: number | null;
   summary: string | null;
+  /** Optional so older servers / partial upserts still type-check. */
+  progress?: AgentProgress | null;
 }
 
 export type Intent =
@@ -242,7 +294,7 @@ export interface ModelInfo {
 export type EventType =
   | "project.created" | "project.updated"
   | "task.created" | "task.started" | "task.updated" | "task.completed" | "task.failed"
-  | "agent.started" | "agent.status" | "agent.output" | "agent.completed" | "agent.failed"
+  | "agent.started" | "agent.status" | "agent.output" | "agent.progress" | "agent.completed" | "agent.failed"
   | "model.request" | "model.response"
   | "chat.message"
   | "usage.claude" | "usage.warning"

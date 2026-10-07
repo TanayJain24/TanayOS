@@ -110,7 +110,11 @@ _CODING_IMPERATIVE = re.compile(
 _CODING_ANYWHERE = _c(
     r"\bbugs?\b", r"\berrors? (in|on|when|with|from|at)\b", r"\bcrash(es|ed|ing)?\b", r"\bbroken\b",
     r"\bfailing (tests?|builds?|ci)\b", r"\bwrite (some |unit |integration |e2e )?tests?\b",
-    r"\b(doesn'?t|does not|won'?t|isn'?t|is not|not) (work|working|compile|compiling|build|building|load|loading|render|rendering)\b",
+    r"\b(doesn'?t|does not|don'?t|do not|won'?t|isn'?t|is not|aren'?t|are not|wasn'?t|was not|weren'?t|were not|"
+    r"didn'?t|did not|never|not|stopped|stops) (work|works|working|worked|compile|compiling|build|building|load|loading|"
+    r"render|rendering)\b",
+    # a trailing imperative: "the 3d race wasn't working last time, fix it"
+    r"\bfix (it|this|that|them|these|those|everything)\b", r"(?:,|;|\.|\band|\bthen)\s+(?:please\s+|pls\s+)?fix\b",
     r"\bstack ?trace\b", r"\bexception\b", r"\btraceback\b", r"\bregression\b", r"\b(typeerror|syntaxerror|nullpointer|segfault)\b",
     r"\bunit tests?\b", r"\bpull request\b", r"\bfeature\b.*\b(add|implement|build)\b",
 )

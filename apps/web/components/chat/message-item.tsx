@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { ArrowRight, ExternalLink, Play } from "lucide-react";
+import { ArrowRight, ExternalLink, ListChecks, Play } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import type { ChatMessage } from "@/lib/types";
@@ -32,8 +32,23 @@ function useShipProject(agentId: string | null, routeProject: string | null | un
   });
 }
 
+const CHECKLIST = /^\s*[-*] \[[ xX]\]/m;
+
+/** Project whose ship checklist this message summarises (route → agent → a project named in the text). */
+function useChecklistProject(m: ChatMessage): string | null {
+  return useStore((s) => {
+    if (m.role !== "assistant" || !CHECKLIST.test(m.content)) return null;
+    if (m.route?.project) return m.route.project;
+    const fromAgent = m.agent_id ? s.agents.find((a) => a.id === m.agent_id)?.project_id : null;
+    if (fromAgent) return fromAgent;
+    const lower = m.content.toLowerCase();
+    return s.projects.find((p) => lower.includes(p.id.toLowerCase()) || lower.includes(p.name.toLowerCase()))?.id ?? null;
+  });
+}
+
 export function MessageItem({ message: m, prompt, compact }: { message: ChatMessage; prompt?: string; compact?: boolean }) {
   const shipProject = useShipProject(m.agent_id, m.route?.project);
+  const checklistProject = useChecklistProject(m);
   const [used, setUsed] = useState(false);
   if (m.role === "user") {
     return (
@@ -73,7 +88,15 @@ export function MessageItem({ message: m, prompt, compact }: { message: ChatMess
               View agent <ArrowRight className="size-3" />
             </Link>
           )}
-          {shipProject && (
+          {checklistProject && (
+            <Link
+              href={`/projects/${checklistProject}`}
+              className="inline-flex items-center gap-1 rounded-md border border-[#a78bfa]/30 bg-[#a78bfa]/10 px-2 py-0.5 text-[11px] text-[#c4b5fd] transition-colors hover:bg-[#a78bfa]/20"
+            >
+              <ListChecks className="size-3" /> Open checklist <ArrowRight className="size-3" />
+            </Link>
+          )}
+          {shipProject && !checklistProject && (
             <Link
               href={`/projects/${shipProject}`}
               className="inline-flex items-center gap-1 rounded-md border border-[#a78bfa]/25 bg-[#a78bfa]/[0.07] px-2 py-0.5 text-[11px] text-[#c4b5fd] transition-colors hover:bg-[#a78bfa]/15"

@@ -13,9 +13,10 @@ from tanayos_router import OllamaProvider, Settings
 # Hermetic copies of projects/*.yaml (so editing the real configs doesn't break tests).
 PROJECTS = [
     ProjectConfig(id="pantheon", name="Pantheon", path="/tmp/pantheon",
-                  aliases=["pantheon", "debate", "pf", "lessons", "drills"], skills=["pantheon", "git"]),
+                  aliases=["pantheon", "debate", "pf", "lessons", "drills", "supabase"], skills=["pantheon", "git"]),
     ProjectConfig(id="racing-ai", name="Racing AI", path="/tmp/evo",
-                  aliases=["racing", "racing ai", "evo", "evoracingsim", "simulator", "driving sim", "sim"],
+                  aliases=["racing", "racing ai", "evo", "evoracingsim", "torcs", "simulator", "driving sim", "sim",
+                           "3d race", "race the ai", "race against the ai", "ai race", "human race"],
                   skills=["racing-ai", "git"]),
     ProjectConfig(id="racing-generations", name="Racing Generations", path="/tmp/rg",
                   aliases=["racing generations", "generations", "rewards"], skills=["racing-ai", "git"]),

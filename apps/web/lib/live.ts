@@ -8,12 +8,15 @@ import { api } from "./api";
 import { RECONNECT_PROBE_MS, WS_URL } from "./config";
 import {
   MOCK_CHECK_OUTPUT,
+  type MockScenario,
+  emptyProgress,
   mockActivity,
   mockAgents,
   mockChat,
   mockId,
   mockModels,
   mockProjects,
+  mockScenarioFor,
   mockScript,
   mockShipConfigs,
   mockShipStates,
@@ -23,7 +26,7 @@ import {
 } from "./mock";
 import { notifyShipStage, notifyUsageWarning } from "./notify";
 import { applyEvent, isAgentActive, useStore } from "./store";
-import type { Agent, HelloMessage, Project, ShipConfig, ShipState, ShipStep, TanayEvent } from "./types";
+import type { Agent, AgentProgress, ChatMessage, HelloMessage, Project, ShipConfig, ShipState, ShipStep, TanayEvent } from "./types";
 
 let ws: WebSocket | null = null;
 let probeTimer: ReturnType<typeof setInterval> | null = null;
@@ -196,6 +199,8 @@ function scheduleRefresh(kind: "projects" | "agents" | "tasks") {
 /* ------------------------------ mock mode ------------------------------ */
 
 const scripts = new Map<string, { lines: string[]; pos: number; seq: number }>();
+/** agent id → scripted run (plan, subagents, report) */
+const scenarios = new Map<string, MockScenario>();
 
 function goMock() {
   if (get().mode === "mock") return;
@@ -218,8 +223,16 @@ function goMock() {
     devServers: { pantheon: { running: false, url: null, pid: null, managed: false } },
   });
   scripts.clear();
-  for (const a of agents) seedOutput(a);
+  scenarios.clear();
+  for (const a of agents) {
+    if (isAgentActive(a)) {
+      scenarios.set(a.id, mockScenarioFor(a.project_id, a.task));
+      get().upsertAgent({ id: a.id, progress: emptyProgress() });
+    }
+    seedOutput(a);
+  }
   startSim();
+  for (const a of agents) if (scenarios.has(a.id)) runScenario(a);
   if (!probeTimer) {
     probeTimer = setInterval(async () => {
       try {
@@ -234,8 +247,8 @@ function goMock() {
 }
 
 function seedOutput(a: Agent) {
-  const lines = mockScript(a.task);
-  const pre = isAgentActive(a) ? 6 : lines.length;
+  const lines = scenarios.get(a.id)?.script ?? mockScript(a.task);
+  const pre = isAgentActive(a) ? 2 : lines.length;
   const chunks = lines.slice(0, pre);
   if (a.status === "COMPLETED") chunks.push(`\r\n\u001b[32m✓ Done.\u001b[0m ${a.summary ?? ""}\r\n`);
   if (a.status === "FAILED") chunks.push(`\r\n\u001b[31m✗ Exited with code ${a.exit_code ?? 1}\u001b[0m ${a.summary ?? ""}\r\n`);
@@ -245,11 +258,109 @@ function seedOutput(a: Agent) {
 
 /** Register a mock agent created from chat / Start Agent. */
 export function registerMockAgent(a: Agent) {
-  get().upsertAgent(a);
-  scripts.set(a.id, { lines: mockScript(a.task), pos: 0, seq: 0 });
+  const sc = mockScenarioFor(a.project_id, a.task);
+  scenarios.set(a.id, sc);
+  get().upsertAgent({ ...a, progress: emptyProgress() });
+  scripts.set(a.id, { lines: sc.script, pos: 0, seq: 0 });
   get().setOutputBacklog(a.id, []);
   emit({ type: "agent.started", project_id: a.project_id, agent_id: a.id, data: { task: a.task } });
   if (a.project_id) mockShipAgentStarted(a);
+  runScenario(a);
+}
+
+/* ---------------------------- mock agent scenario ---------------------------- */
+
+const isoNow = () => new Date().toISOString();
+
+function mockOut(a: Agent, chunk: string) {
+  const s = scripts.get(a.id);
+  emit({ type: "agent.output", project_id: a.project_id, agent_id: a.id, data: { chunk, seq: s ? s.seq++ : undefined } });
+}
+
+function mockAssistant(a: Agent, content: string) {
+  const m: ChatMessage = {
+    id: mockId("msg"),
+    conversation_id: "default",
+    role: "assistant",
+    content,
+    created_at: isoNow(),
+    route: null,
+    provider: "claude_code",
+    agent_id: a.id,
+    handoff_url: null,
+  };
+  emit({ type: "chat.message", project_id: a.project_id, agent_id: a.id, data: m as unknown as Record<string, unknown> });
+}
+
+/** Walk the scenario: TodoWrite plan advancing, subagents spawning/finishing, then completion. */
+function runScenario(a: Agent) {
+  const sc = scenarios.get(a.id);
+  if (!sc) return;
+  const prog: AgentProgress = emptyProgress();
+  const total = sc.todos.length;
+  const alive = () => get().agents.find((x) => x.id === a.id)?.status === "RUNNING";
+  const push = () =>
+    emit({
+      type: "agent.progress",
+      project_id: a.project_id,
+      agent_id: a.id,
+      data: { ...prog, todos: prog.todos.map((t) => ({ ...t })), subagents: prog.subagents.map((x) => ({ ...x })) } as unknown as Record<string, unknown>,
+    });
+
+  sc.todos.forEach((td, i) =>
+    later(td.at * 1000, () => {
+      if (!alive()) return;
+      prog.todos = sc.todos.map((t, j) => ({ content: t.content, status: j < i ? "completed" : j === i ? "in_progress" : "pending" }));
+      prog.total = total;
+      prog.done = i;
+      prog.percent = (i / total) * 100;
+      prog.current = td.content;
+      prog.tool_calls += 2 + Math.floor(Math.random() * 5);
+      mockOut(a, `\r\n\u001b[36m●\u001b[0m \u001b[1m${td.content}\u001b[0m \u001b[2m(${i + 1}/${total})\u001b[0m\r\n`);
+      push();
+    }),
+  );
+
+  sc.subagents.forEach((sa, i) => {
+    const id = `toolu_${a.id}_${i}`;
+    later(sa.at * 1000, () => {
+      if (!alive()) return;
+      prog.subagents = [...prog.subagents, { id, description: sa.description, status: "running", started_at: isoNow(), finished_at: null }];
+      prog.tool_calls += 1;
+      mockOut(a, `  \u001b[35mTask\u001b[0m(${sa.description}) \u001b[2m· subagent started\u001b[0m\r\n`);
+      push();
+    });
+    later((sa.at + sa.dur) * 1000, () => {
+      if (!alive()) return;
+      prog.subagents = prog.subagents.map((x) => (x.id === id ? { ...x, status: sa.fail ? "failed" : "completed", finished_at: isoNow() } : x));
+      mockOut(
+        a,
+        sa.fail
+          ? `  \u001b[31m✗\u001b[0m subagent: ${sa.description} \u001b[2m(gave up — could not reproduce)\u001b[0m\r\n`
+          : `  \u001b[32m✓\u001b[0m subagent: ${sa.description}\r\n`,
+      );
+      push();
+    });
+  });
+
+  later(sc.doneAt * 1000, () => {
+    if (!alive()) return;
+    prog.todos = sc.todos.map((t) => ({ content: t.content, status: "completed" }));
+    prog.done = prog.total = total;
+    prog.percent = 100;
+    prog.current = null;
+    push();
+    mockOut(a, `\r\n\u001b[32m✓ Done.\u001b[0m ${sc.summary}\r\n`);
+    get().upsertAgent({ id: a.id, status: "COMPLETED", finished_at: isoNow(), exit_code: 0, summary: sc.summary });
+    emit({ type: "agent.completed", project_id: a.project_id, agent_id: a.id, data: { status: "COMPLETED", exit_code: 0, summary: sc.summary } });
+    const name = get().projects.find((p) => p.id === a.project_id)?.name ?? a.project_id ?? "project";
+    const r = sc.report;
+    mockAssistant(
+      a,
+      `**${name}** — Claude finished. ${r.summary}\n\n` +
+        `**${r.fixed.length} fixed** · ${r.not_fixed.length} not fixed. Running checks now — you'll get a **Push** button on the project page when they pass.`,
+    );
+  });
 }
 
 export function mockEcho(agentId: string, text: string) {
@@ -265,15 +376,6 @@ function emit(partial: Omit<TanayEvent, "id" | "ts" | "task_id"> & { task_id?: s
 function startSim() {
   stopSim();
   let tick = 0;
-  // Let the seeded Pantheon agent finish after a bit so the ship pipeline can be seen walking through its stages.
-  later(16_000, () => {
-    const a = get().agents.find((x) => x.id === "agt_pan01");
-    if (a?.status !== "RUNNING") return;
-    const s = scripts.get(a.id);
-    emit({ type: "agent.output", project_id: a.project_id, agent_id: a.id, data: { chunk: "\r\n\u001b[32m✓ Done.\u001b[0m Committed on staging. Not pushed.\r\n", seq: s ? s.seq++ : undefined } });
-    get().upsertAgent({ id: a.id, status: "COMPLETED", finished_at: new Date().toISOString(), exit_code: 0, summary: "Timed rebuttal drill mode added and committed on staging." });
-    emit({ type: "agent.completed", project_id: a.project_id, agent_id: a.id, data: { status: "COMPLETED", exit_code: 0, summary: "Timed rebuttal drill mode committed on staging" } });
-  });
   simTimer = setInterval(() => {
     tick++;
     for (const a of get().agents) {
@@ -286,7 +388,7 @@ function startSim() {
       s.pos++;
       emit({ type: "agent.output", project_id: a.project_id, agent_id: a.id, data: { chunk: line, seq: s.seq++ } });
       // agents started from chat finish after a while
-      if (a.id.startsWith("agt_") && !a.id.match(/^agt_(pan|rac|tos|rov)01$/) && s.pos > 28) {
+      if (a.id.startsWith("agt_") && !scenarios.has(a.id) && !a.id.match(/^agt_(pan|rac|tos|rov)01$/) && s.pos > 28) {
         emit({ type: "agent.output", project_id: a.project_id, agent_id: a.id, data: { chunk: "\r\n\u001b[32m✓ Done.\u001b[0m Changes ready for review.\r\n", seq: s.seq++ } });
         emit({ type: "agent.completed", project_id: a.project_id, agent_id: a.id, data: { status: "COMPLETED", exit_code: 0 } });
       }
@@ -348,6 +450,9 @@ function mockShipAgentStarted(a: Agent) {
     s.steps = mockShipSteps(config, Date.now());
     s.can_push = false;
     s.can_promote = false;
+    s.report = null;
+    s.links = [];
+    s.preexisting_changes = scenarios.get(a.id)?.preexisting ?? [];
   });
 }
 
@@ -362,9 +467,14 @@ function mockShipAgentDone(e: TanayEvent) {
     });
     return;
   }
+  const sc = e.agent_id ? scenarios.get(e.agent_id) : undefined;
   patchShip(pid, (s) => {
     setStep(s, "agent", "ok", String((e.data as Record<string, unknown>)?.summary ?? "Agent finished."));
-    if (get().shipConfigs[pid]?.push_command) s.commits_ahead += 1;
+    if (get().shipConfigs[pid]?.push_command) s.commits_ahead += sc ? sc.report.commits.length : 1;
+    if (sc) {
+      s.report = structuredClone(sc.report);
+      s.preexisting_changes = sc.preexisting;
+    }
   });
   mockRunChecks(pid);
 }
@@ -432,10 +542,34 @@ export function mockShipPush(pid: string): Promise<void> {
         s.stage = "pushed";
         s.commits_ahead = 0;
         s.can_promote = !!config?.promote_command;
+        const sc = s.agent_id ? scenarios.get(s.agent_id) : undefined;
+        s.links = sc?.links.length ? sc.links : s.local_url ? [{ label: "Local", url: s.local_url }] : [];
       });
+      mockPushSummary(pid);
       resolve();
     }),
   );
+}
+
+/** The backend posts a push summary into chat; mirror that with a markdown checklist. */
+function mockPushSummary(pid: string) {
+  const ship = get().ships[pid];
+  const agent = get().agents.find((a) => a.id === ship?.agent_id);
+  if (!ship || !agent) return;
+  const name = get().projects.find((p) => p.id === pid)?.name ?? pid;
+  const r = ship.report;
+  const where = ship.current_branch ?? ship.branch ?? "the remote";
+  const lines = [`Pushed **${name}** to \`${where}\`.`, ""];
+  for (const l of ship.links ?? []) lines.push(`- Open ${l.label}: ${l.url}`);
+  if (r?.fixed.length) {
+    lines.push("", `**Verify (${r.fixed.length}):**`);
+    for (const it of r.fixed) lines.push(`- [ ] ${it.title}${it.how_to_verify ? ` — ${it.how_to_verify}` : ""}`);
+  }
+  if (r?.not_fixed.length) {
+    lines.push("", `**Not fixed (${r.not_fixed.length}):**`);
+    for (const it of r.not_fixed) lines.push(`- ${it.title}${it.blocker ? ` — _blocked:_ ${it.blocker}` : ""}`);
+  }
+  mockAssistant(agent, lines.join("\n"));
 }
 
 export function mockShipPromote(pid: string): Promise<void> {

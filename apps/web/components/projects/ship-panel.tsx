@@ -11,6 +11,7 @@ import {
   CircleX,
   ExternalLink,
   GitMerge,
+  ListChecks,
   ListOrdered,
   Loader2,
   RefreshCw,
@@ -28,6 +29,10 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Dot } from "@/components/common/status";
+import { reportCounts } from "@/lib/progress";
+import { PreexistingCallout, ReportCompactLine, ReportReview, VerifyChecklist, VerifyDialog, shipLinks } from "./ship-report";
+
+const POST_PUSH: ShipStage[] = ["pushed", "promoting", "promoted"];
 
 type Busy = null | "checks" | "push" | "promote" | "dev";
 
@@ -38,7 +43,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
   const dev = useStore((s) => s.devServers[projectId]);
   const mode = useStore((s) => s.mode);
   const [busy, setBusy] = useState<Busy>(null);
-  const [dialog, setDialog] = useState<null | "push" | "promote">(null);
+  const [dialog, setDialog] = useState<null | "push" | "promote" | "verify">(null);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -76,6 +81,17 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
   const canPush = ship.can_push && !stageBusy && busy === null;
   const canPromote = ship.can_promote && !stageBusy && busy === null;
   const promoteLabel = config?.promote_label || "Promote to main";
+  const hint = ship.stage === "pushed" && !showPromote ? "Pushed. Open it and tick off each fix as you verify it." : meta.hint;
+  const report = ship.report ?? null;
+  const postPush = POST_PUSH.includes(ship.stage);
+  const counts = reportCounts(report);
+  const links = shipLinks(ship, project);
+  const hasVerify = postPush && (!!report || links.length > 0);
+  const promoteHint =
+    showPromote && ship.can_promote && counts.fixed > 0 && counts.verified < counts.fixed
+      ? `Verify all items before promoting (${counts.verified}/${counts.fixed} checked).`
+      : null;
+  const preexisting = ship.stage !== "idle" ? (ship.preexisting_changes ?? []) : [];
   const localReady =
     !!ship.local_url && ["ready_to_push", "pushing", "pushed", "promoting", "promoted", "checks_failed"].includes(ship.stage);
 
@@ -90,6 +106,21 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           nativeButton={false}
         >
           <ExternalLink /> Open {hostOf(ship.local_url)}
+        </Button>
+      )}
+      {hasVerify && (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setDialog("verify")}
+          className="border-[#a78bfa]/35 text-[#c4b5fd] hover:bg-[#a78bfa]/10"
+        >
+          <ListChecks /> Verify
+          {counts.fixed > 0 && (
+            <span className="font-mono text-[10.5px] text-[#c4b5fd]/70 tabular-nums">
+              {counts.verified}/{counts.fixed}
+            </span>
+          )}
         </Button>
       )}
       {showPush && (
@@ -108,6 +139,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           <GitMerge /> {promoteLabel}
         </Button>
       )}
+      {promoteHint && !compact && <span className="font-mono text-[10.5px] text-[#fbbf24]/80">{promoteHint}</span>}
       {!compact && showChecks && (
         <Button
           size="sm"
@@ -133,8 +165,10 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           branch={branch}
           busy={busy === "push"}
           onConfirm={async () => {
-            await run("push", () => pushShip(projectId), `Push to ${branch} failed`);
-            setDialog(null); // success or not, the pipeline + toast now show what happened
+            const ok = await run("push", () => pushShip(projectId), `Push to ${branch} failed`);
+            // success → straight into the verify checklist; failure → the pipeline + toast show what happened
+            const after = useStore.getState().ships[projectId];
+            setDialog(ok && after && (after.report || shipLinks(after, project).length) ? "verify" : null);
           }}
         />
       )}
@@ -145,12 +179,14 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
         project={project}
         config={config}
         label={promoteLabel}
+        hint={promoteHint}
         busy={busy === "promote"}
         onConfirm={async () => {
           await run("promote", () => promoteShip(projectId), "Promote failed");
           setDialog(null);
         }}
       />
+      <VerifyDialog open={dialog === "verify"} onOpenChange={(o) => setDialog(o ? "verify" : null)} project={project} ship={ship} promoteHint={promoteHint} />
     </>
   );
 
@@ -160,7 +196,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
         <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="label">ship</span>
           <StagePill stage={ship.stage} />
-          <span className="min-w-0 flex-1 truncate text-xs text-white/45">{meta.hint}</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-white/45">{hint}</span>
           <Link href={`/projects/${projectId}`} className="inline-flex items-center gap-1 text-[11px] text-white/50 hover:text-white/85">
             Ship status <ArrowRight className="size-3" />
           </Link>
@@ -180,6 +216,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           {actions}
           {showPush && <CommitsLine ship={ship} branch={branch} />}
         </div>
+        {report && <ReportCompactLine ship={ship} onVerify={() => setDialog("verify")} />}
         {dialogs}
       </section>
     );
@@ -196,7 +233,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
             <h2 className="label">Ship{config?.branch ? ` · ${config.branch}` : ""}</h2>
             <StagePill stage={ship.stage} />
           </div>
-          <p className="mt-1.5 text-sm text-white/55">{meta.hint}</p>
+          <p className="mt-1.5 text-sm text-white/55">{hint}</p>
           <div className="mt-1.5">{showPush && <CommitsLine ship={ship} branch={branch} />}</div>
         </div>
         {showDev && (
@@ -211,6 +248,25 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
       </div>
 
       {(showPush || showPromote || showChecks || ship.local_url) && <div className="border-b border-white/[0.05] px-4 py-3">{actions}</div>}
+
+      {preexisting.length > 0 && <PreexistingCallout files={preexisting} className="mx-4 mt-4" />}
+
+      {postPush && (report || links.length > 0) && (
+        <div className="border-b border-white/[0.05] p-4">
+          <div className="mb-3 flex items-center gap-2">
+            <h3 className="label">verify</h3>
+            {report?.summary && <span className="min-w-0 truncate text-xs text-white/45">{report.summary}</span>}
+          </div>
+          <VerifyChecklist projectId={projectId} ship={ship} project={project} />
+        </div>
+      )}
+
+      {!postPush && report && ship.stage !== "agent_running" && ship.stage !== "queued" && (
+        <div className="border-b border-white/[0.05] p-4">
+          <h3 className="label mb-2.5">report</h3>
+          <ReportReview report={report} />
+        </div>
+      )}
 
       <div className="p-4">
         {ship.steps.length ? (
@@ -481,6 +537,7 @@ function PromoteDialog({
   project,
   config,
   label,
+  hint,
   busy,
   onConfirm,
 }: {
@@ -489,6 +546,7 @@ function PromoteDialog({
   project: Project;
   config: ShipConfig | undefined;
   label: string;
+  hint?: string | null;
   busy: boolean;
   onConfirm: () => void;
 }) {
@@ -514,6 +572,11 @@ function PromoteDialog({
           </li>
           <li>• Fast-forward only, never forced. It fails if main has diverged.</li>
         </ul>
+        {hint && (
+          <p className="flex items-center gap-1.5 text-[12px] text-[#fbbf24]/90">
+            <ListChecks className="size-3.5" /> {hint}
+          </p>
+        )}
         <label className="flex cursor-pointer items-center gap-2 text-sm text-white/80 select-none">
           <input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} className="size-4 accent-[#f87171]" />
           I&apos;ve verified staging works

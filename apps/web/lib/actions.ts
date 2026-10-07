@@ -228,6 +228,19 @@ export async function promoteShip(id: string): Promise<void> {
   throwIfStepFailed(get().ships[id], "promote");
 }
 
+/** Verify-checklist toggle: optimistic, reverted if the server refuses. */
+export async function checkReportItem(id: string, section: "fixed" | "not_fixed", index: number, checked: boolean): Promise<void> {
+  get().setReportChecked(id, section, index, checked);
+  if (!isLive()) return;
+  try {
+    const state = await api.shipReportCheck(id, { section, index, checked });
+    if (state && typeof state === "object" && "stage" in state) get().upsertShip(state);
+  } catch (err) {
+    get().setReportChecked(id, section, index, !checked);
+    throw err;
+  }
+}
+
 export async function loadDevServer(id: string): Promise<void> {
   if (!isLive()) return;
   try {

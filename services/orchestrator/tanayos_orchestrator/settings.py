@@ -38,7 +38,7 @@ class Settings(BaseModel):
     cors_origins: list[str] = ["http://127.0.0.1:4100", "http://localhost:4100"]
 
     ollama_host: str = "http://127.0.0.1:11434"
-    local_model: str = "qwen3:8b"
+    local_model: str = "qwen3:4b-instruct"
     local_vision_model: str = "qwen2.5vl:7b"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"

@@ -2,6 +2,10 @@
 // Everything is generated relative to `now` at boot (never at module load) so SSR stays deterministic.
 import type {
   Agent,
+  AgentProgress,
+  ReportItem,
+  ShipLink,
+  ShipReport,
   ChatMessage,
   ClaudeUsageSnapshot,
   Intent,
@@ -113,8 +117,8 @@ export function mockAgents(now: number): Agent[] {
       process_id: 48211,
       working_directory: "~/code/Pantheon",
       status: "RUNNING",
-      task: "Add a timed rebuttal drill mode to the drills page",
-      started_at: iso(now - 14 * MIN),
+      task: PANTHEON_TASK,
+      started_at: iso(now - 2_000),
       finished_at: null,
       git_branch: "staging",
       worktree_path: null,
@@ -130,8 +134,8 @@ export function mockAgents(now: number): Agent[] {
       process_id: 48302,
       working_directory: "~/code/EvoRacingSim",
       status: "RUNNING",
-      task: "Penalize wall contact in the fitness function and rerun 50 generations",
-      started_at: iso(now - 6 * MIN),
+      task: RACING_TASK,
+      started_at: iso(now - 1_000),
       finished_at: null,
       git_branch: "main",
       worktree_path: null,
@@ -197,10 +201,10 @@ export function mockTasks(now: number): Task[] {
     related_files: [],
   });
   return [
-    t("tsk_pan1", "pantheon", "Timed rebuttal drill mode", "IN_PROGRESS", 15, "agt_pan01", 1),
+    t("tsk_pan1", "pantheon", "Fix Supabase-reported bugs", "IN_PROGRESS", 1, "agt_pan01", 1),
     t("tsk_pan2", "pantheon", "Fix lesson card overflow on mobile", "TODO", 300),
     t("tsk_pan3", "pantheon", "Permissions for practice submissions", "WAITING", 900),
-    t("tsk_rac1", "racing-ai", "Penalize wall contact in fitness", "IN_PROGRESS", 7, "agt_rac01", 1),
+    t("tsk_rac1", "racing-ai", "Fix 3D race against the AI", "IN_PROGRESS", 1, "agt_rac01", 1),
     t("tsk_rac2", "racing-ai", "Export best genome to JSON", "TODO", 1400),
     t("tsk_gen1", "racing-generations", "Reward curve smoothing", "TODO", 2000, null, 3),
     t("tsk_rov1", "rov", "OpenCV arm64 build", "BLOCKED", 160, "agt_rov01", 1),
@@ -267,10 +271,10 @@ export function mockActivity(now: number): TanayEvent[] {
     data,
   });
   return [
-    e("agent.started", 40, "pantheon", { task: "Add a timed rebuttal drill mode" }, "agt_pan01"),
+    e("agent.started", 2, "pantheon", { task: PANTHEON_TASK }, "agt_pan01"),
     e("model.request", 70, null, { provider: "ollama", model: "qwen3:8b", kind: "route" }),
-    e("agent.started", 360, "racing-ai", { task: "Penalize wall contact in fitness" }, "agt_rac01"),
-    e("task.started", 365, "racing-ai", { title: "Penalize wall contact in fitness" }),
+    e("agent.started", 1, "racing-ai", { task: RACING_TASK }, "agt_rac01"),
+    e("task.started", 1, "racing-ai", { title: "Fix 3D race against the AI" }),
     e("usage.warning", 900, null, { level: "warn", window: "5h", percent: 61, message: "Claude 5h usage crossed 60% (estimate)" }),
     e("agent.completed", 52 * 60, "tanayos", { summary: "Usage scanner added" }, "agt_tos01"),
     e("git.commit", 53 * 60, "tanayos", { message: "Add Claude usage scanner" }),
@@ -298,7 +302,7 @@ export function mockChat(now: number): ChatMessage[] {
       conversation_id: "default",
       role: "assistant",
       content:
-        "2 agents running — Pantheon (rebuttal drills, 14m) and Racing AI (fitness v3, 6m). Purdue ROV is BLOCKED on the OpenCV arm64 build. Claude 5h usage ≈ 64% (estimate).",
+        "2 agents running — Pantheon (Supabase bug sweep) and Racing AI (3D race vs AI). Purdue ROV is BLOCKED on the OpenCV arm64 build. Claude 5h usage ≈ 64% (estimate).",
       created_at: iso(now - 20 * MIN + 1500),
       route: route("system_query", null, "system"),
       provider: "system",
@@ -565,7 +569,7 @@ export function mockShipStates(now: number): Record<string, ShipState> {
       stage: "agent_running",
       agent_id: "agt_pan01",
       task_id: "tsk_pan1",
-      steps: mockShipSteps(configs.pantheon, now - 14 * MIN),
+      steps: mockShipSteps(configs.pantheon, now - 2_000),
       commits_ahead: 2,
       queue: ["Fix lesson card overflow on mobile"],
     },
@@ -574,7 +578,7 @@ export function mockShipStates(now: number): Record<string, ShipState> {
       stage: "agent_running",
       agent_id: "agt_rac01",
       task_id: "tsk_rac1",
-      steps: mockShipSteps(configs["racing-ai"], now - 6 * MIN),
+      steps: mockShipSteps(configs["racing-ai"], now - 1_000),
     },
     "racing-generations": idle("racing-generations"),
     tanayos: idle("tanayos"),
@@ -587,3 +591,211 @@ export const MOCK_CHECK_OUTPUT: Record<string, string> = {
   "npm run typecheck": "> tsc --noEmit\n\nFound 0 errors.",
   "python -m pytest -q": "........................                                  [100%]\n24 passed in 3.12s",
 };
+
+/* ------------------------------ agent scenarios ------------------------------ */
+// A scripted run: TodoWrite plan advancing, subagents spawning/finishing, then a ship report.
+
+export interface MockScenario {
+  key: string;
+  /** seconds from start at which each todo becomes in_progress (the previous one completes) */
+  todos: { content: string; at: number }[];
+  subagents: { description: string; at: number; dur: number; fail?: boolean }[];
+  /** seconds from start at which the agent completes */
+  doneAt: number;
+  summary: string;
+  report: ShipReport;
+  links: ShipLink[];
+  preexisting: string[];
+  script: string[];
+}
+
+const item = (title: string, detail: string, files: string[], how_to_verify: string, blocker = ""): ReportItem => ({
+  title,
+  detail,
+  files,
+  how_to_verify,
+  blocker,
+  checked: false,
+});
+
+export const RACING_TASK = "the 3d race against the ai wasn't working for me last time, fix it";
+
+function racingScenario(): MockScenario {
+  return {
+    key: "racing",
+    todos: [
+      { content: "Reproduce the 3D race-vs-AI flow locally", at: 1.5 },
+      { content: "Trace why the AI car never leaves the grid", at: 6.5 },
+      { content: "Fix countdown timer not starting the race", at: 12 },
+      { content: "Load the trained genome for the AI opponent", at: 18 },
+      { content: "Fix lap counter / finish detection", at: 24 },
+      { content: "Run pytest + headless race smoke test", at: 30 },
+      { content: "Commit and write the ship report", at: 36 },
+    ],
+    subagents: [
+      { description: "Explore the 3D race scene and game loop", at: 3, dur: 10 },
+      { description: "Audit how the AI opponent loads its genome", at: 4, dur: 12 },
+      { description: "Check WebGL renderer console errors", at: 9, dur: 12 },
+      { description: "Write a headless race smoke test", at: 21, dur: 11 },
+    ],
+    doneAt: 40,
+    summary: "The 3D race against the AI works again — countdown starts the race, the AI car drives, and the race ends after the last lap.",
+    report: {
+      summary:
+        "The 3D race against the AI works again: the countdown starts the race, the AI car loads its trained genome and drives, and finishing the last lap ends the race. One physics issue is left for you to decide on.",
+      fixed: [
+        item(
+          "Countdown never started the race",
+          "The countdown ticked on a paused clock, so GO never fired. It now runs off the render loop's delta time.",
+          ["web/race3d/countdown.js", "web/race3d/game.js"],
+          "Open Race vs AI → press Start. 3-2-1-GO should count down and both cars move on GO.",
+        ),
+        item(
+          "AI opponent sat still on the grid",
+          "best_genome.json was loaded relative to the working directory and silently failed. It's now resolved from the package and validated on load.",
+          ["racing/ai/loader.py", "web/race3d/ai_driver.js"],
+          "After GO, the orange AI car should accelerate and follow the track within ~2 s.",
+        ),
+        item(
+          "Race didn't end after the final lap",
+          "Finish-line crossings were compared against the wrong checkpoint index.",
+          ["web/race3d/laps.js"],
+          "Finish 3 laps: a results screen with both cars' lap times should appear.",
+        ),
+      ],
+      not_fixed: [
+        item(
+          "AI car clips through walls on tight corners at high speed",
+          "Happens on the hairpin at ~95% throttle.",
+          ["racing/physics/step.py"],
+          "",
+          "Needs a physics substep change (60 Hz → 120 Hz), which changes training dynamics — retrain the AI or approve the change first.",
+        ),
+      ],
+      notes: ["No retraining needed — the existing best_genome.json (generation 212) is used."],
+      commits: ["8be04d7 Fix race countdown and finish detection", "3c91a2e Load AI genome from the package path"],
+    },
+    links: [{ label: "Local", url: "http://localhost:8000" }],
+    preexisting: [],
+    script: [
+      `${bold("✻ Claude Code")} ${dim("— " + RACING_TASK)}\r\n`,
+      `${dim("> ")}Reading project structure…\r\n`,
+      `  ${cyan("Read")}(web/race3d/game.js) ${dim("· 412 lines")}\r\n`,
+      `  ${cyan("Read")}(web/race3d/countdown.js) ${dim("· 64 lines")}\r\n`,
+      `  ${cyan("Grep")}("best_genome") ${dim("· 3 matches")}\r\n`,
+      `  ${cyan("Read")}(racing/ai/loader.py) ${dim("· 88 lines")}\r\n`,
+      `  ${green("Edit")}(web/race3d/countdown.js) ${green("+12")} ${ESC}31m-9${ESC}0m\r\n`,
+      `  ${green("Edit")}(racing/ai/loader.py) ${green("+21")} ${ESC}31m-4${ESC}0m\r\n`,
+      `  ${green("Edit")}(web/race3d/laps.js) ${green("+3")} ${ESC}31m-3${ESC}0m\r\n`,
+      `  ${cyan("Bash")}(python -m pytest -q) ${dim("…")}\r\n`,
+      `  ${green("✓")} 26 passed ${dim("(3.4s)")}\r\n`,
+      `${dim("> ")}Thinking${dim("…")}\r\n`,
+    ],
+  };
+}
+
+function pantheonScenario(task: string): MockScenario {
+  const fixed: [string, string[], string][] = [
+    ["Practice form keeps your draft", ["components/practice-form.tsx"], "Practice → type an answer, refresh → it is still there"],
+    ["Lesson progress double-counted on refresh", ["lib/progress/track.ts"], "Open a lesson, refresh twice → progress stays at one view."],
+    ["Dashboard sorts newest first", ["app/dashboard/page.tsx", "lib/queries.ts"], "Dashboard → newest items are at the top"],
+    ["Timed drill auto-submit sent an empty answer", ["components/drill-card.tsx"], "Start a timed drill, type, let it expire → the typed answer is saved."],
+    ["Settings save without a reload", ["app/settings/page.tsx"], "Settings → change a field → saved without a reload"],
+    ["Leaderboard ignored ties", ["lib/leaderboard.ts"], "Two students with the same score share a rank."],
+    ["Flashcard deck order reset after editing", ["app/decks/[id]/edit/page.tsx"], "Reorder a deck, edit a card → order sticks."],
+    ["Stale cached lesson list after publishing", ["app/lessons/page.tsx"], "Publish a lesson → it appears in /lessons without a hard refresh."],
+    ["Large images get a clear size error", ["lib/upload-limits.ts", "components/image-upload.tsx"], "Upload a >5 MB image → you get a clear size error."],
+  ];
+  return {
+    key: "pantheon",
+    todos: [
+      { content: "Pull error logs from the last 14 days", at: 1 },
+      { content: "Group errors by cause", at: 5 },
+      { content: "Fix the practice form bugs", at: 10 },
+      { content: "Fix query + caching bugs in lessons and dashboard", at: 15 },
+      { content: "Fix settings and upload bugs", at: 21 },
+      { content: "Run lint + typecheck", at: 27 },
+      { content: "Commit on staging and write the ship report", at: 31 },
+    ],
+    subagents: [
+      { description: "Scan logs for recurring errors", at: 2, dur: 9 },
+      { description: "Review the data layer for repeated errors", at: 3, dur: 12 },
+      { description: "Audit lesson/drill queries for N+1 and cache bugs", at: 8, dur: 14 },
+      { description: "Check upload handling", at: 12, dur: 7 },
+      { description: "Repro the settings save bug", at: 17, dur: 9, fail: true },
+      { description: "Verify fixes against staging data", at: 24, dur: 7 },
+    ],
+    doneAt: 34,
+    summary: "Fixed 9 of 12 Supabase-reported bugs on staging; 3 need your input.",
+    report: {
+      summary: "Went through 14 days of Supabase errors: 12 distinct bugs. Fixed 9 on staging (1 migration), 3 need a decision or access I don't have.",
+      fixed: fixed.map(([t, f, v]) => item(t, "", f, v)),
+      not_fixed: [
+        item("Realtime presence drops after ~10 min", "", ["lib/realtime.ts"], "", "Looks like the Supabase plan's connection limit — needs a dashboard check / plan upgrade."),
+        item("Password reset emails go to spam", "", [], "", "Needs a custom SMTP sender (DNS: SPF/DKIM on pantheon.example.com)."),
+        item("Old practice_log rows with null user_id", "", ["supabase/migrations"], "", "Deleting them is destructive — confirm whether to delete or backfill."),
+      ],
+      notes: [
+        "Verify the change on staging before promoting to production.",
+        "Your uncommitted edits were left untouched and not committed.",
+      ],
+      commits: ["a41f0c2 Fix practice form draft", "5be9d13 Fix lesson progress + caching bugs", "e07c8aa Fix settings and upload bugs"],
+    },
+    links: [
+      { label: "Staging", url: "https://staging.pantheon.example.com" },
+      { label: "Local", url: "http://localhost:3000" },
+    ],
+    preexisting: ["app/(marketing)/page.tsx", ".env.local.example"],
+    script: [
+      `${bold("✻ Claude Code")} ${dim("— " + task)}\r\n`,
+      `${dim("> ")}Querying Supabase logs…\r\n`,
+      `  ${cyan("Bash")}(supabase logs --since 14d) ${dim("· 318 errors")}\r\n`,
+      `  ${cyan("Read")}(supabase/migrations/0041_drills.sql) ${dim("· 140 lines")}\r\n`,
+      `  ${cyan("Grep")}("from('practice_log')") ${dim("· 7 matches")}\r\n`,
+      `  ${green("Write")}(components/practice-form.tsx) ${green("+38")}\r\n`,
+      `  ${green("Edit")}(lib/progress/track.ts) ${green("+9")} ${ESC}31m-5${ESC}0m\r\n`,
+      `  ${green("Edit")}(app/settings/page.tsx) ${green("+14")} ${ESC}31m-6${ESC}0m\r\n`,
+      `  ${cyan("Bash")}(npm run typecheck) ${dim("…")}\r\n`,
+      `  ${green("✓")} 0 errors ${dim("(6.2s)")}\r\n`,
+      `${dim("> ")}Thinking${dim("…")}\r\n`,
+    ],
+  };
+}
+
+function genericScenario(task: string): MockScenario {
+  return {
+    key: "generic",
+    todos: [
+      { content: "Read the relevant code", at: 1 },
+      { content: "Plan the change", at: 5 },
+      { content: "Implement it", at: 9 },
+      { content: "Run the project's checks", at: 16 },
+      { content: "Commit and write the ship report", at: 20 },
+    ],
+    subagents: [{ description: "Explore the codebase for related code", at: 2, dur: 7 }],
+    doneAt: 23,
+    summary: "Changes committed and ready for review.",
+    report: {
+      summary: `Done: ${task}`,
+      fixed: [item(task.length > 80 ? task.slice(0, 77) + "…" : task, "", [], "Open the app and try the changed flow.")],
+      not_fixed: [],
+      notes: [],
+      commits: ["1f2e3d4 " + (task.length > 50 ? task.slice(0, 47) + "…" : task)],
+    },
+    links: [],
+    preexisting: [],
+    script: mockScript(task),
+  };
+}
+
+export function mockScenarioFor(projectId: string | null, task: string): MockScenario {
+  if (projectId === "racing-ai") return racingScenario();
+  if (projectId === "pantheon" && /supabase|bug/i.test(task)) return pantheonScenario(task);
+  return genericScenario(task);
+}
+
+export const PANTHEON_TASK = "check supabase for all the bugs and fix them";
+
+export function emptyProgress(): AgentProgress {
+  return { todos: [], done: 0, total: 0, percent: null, current: "Reading project…", subagents: [], tool_calls: 0 };
+}

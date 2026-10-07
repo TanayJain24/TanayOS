@@ -97,6 +97,9 @@ export const api = {
       body: json({ confirm: true, verified_staging: true }),
       timeoutMs: 120000,
     }),
+  /** Tick / untick a report item while verifying. Returns the updated ShipState. */
+  shipReportCheck: (id: string, body: { section: "fixed" | "not_fixed"; index: number; checked: boolean }) =>
+    request<ShipState>(`/projects/${pid(id)}/ship/report/check`, { method: "POST", body: json(body) }),
   devServer: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server`),
   devServerStart: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server/start`, { method: "POST", timeoutMs: 150000 }),
   devServerStop: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server/stop`, { method: "POST", timeoutMs: 20000 }),

@@ -20,8 +20,19 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from tanayos_core.models import Agent, AgentStatus, Event, ProjectConfig, ShipState, ShipStep, TaskStatus, now
+from tanayos_core.models import (
+    Agent,
+    AgentStatus,
+    ChatMessage,
+    Event,
+    ProjectConfig,
+    ShipState,
+    ShipStep,
+    TaskStatus,
+    now,
+)
 
+from . import report as rpt
 from .devserver import DevServerManager
 
 if TYPE_CHECKING:
@@ -64,6 +75,7 @@ class _Proj:
     state: ShipState
     queue: list[QueueItem] = field(default_factory=list)
     lock: asyncio.Lock | None = None
+    head_before: str | None = None  # HEAD when the current agent started (for report.commits)
 
 
 def ship_enabled(cfg: ProjectConfig) -> bool:
@@ -166,6 +178,7 @@ class ShipService:
         self._handled_agents: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self._last_publish: dict[str, float] = {}
+        self._results: dict[str, str] = {}  # agent id -> raw final result text (from agent.completed)
         self._load()
 
     # ------------------------------------------------------------------ persistence
@@ -192,14 +205,14 @@ class ShipService:
                 st.stage = "failed"
                 st.can_push = st.can_promote = False
             st.queue = [q.prompt for q in queue]
-            self._projects[st.project_id] = _Proj(state=st, queue=queue)
+            self._projects[st.project_id] = _Proj(state=st, queue=queue, head_before=raw.get("head_before"))
 
     def _save(self, pid: str) -> None:
         p = self._projects[pid]
         self.dir.mkdir(parents=True, exist_ok=True)
         tmp = self._path(pid).with_suffix(".json.tmp")
         tmp.write_text(json.dumps({"state": p.state.model_dump(mode="json"),
-                                   "queue": [asdict(q) for q in p.queue]}, indent=1))
+                                   "queue": [asdict(q) for q in p.queue], "head_before": p.head_before}, indent=1))
         os.replace(tmp, self._path(pid))
 
     # ------------------------------------------------------------------ state helpers
@@ -224,6 +237,8 @@ class ShipService:
         p = self._projects[pid]
         st = p.state
         st.queue = [q.prompt for q in p.queue]
+        if st.stage == "ready_to_push" and st.commits_ahead == 0:
+            st.stage = "idle"  # nothing new to push (agent made no commits); the report stays visible
         st.can_push = st.stage == "ready_to_push" and st.commits_ahead > 0
         cfg = self._cfg(pid)
         st.can_promote = st.stage == "pushed" and bool(cfg and cfg.ship.promote_command)
@@ -396,17 +411,25 @@ class ShipService:
         st.agent_id = None
         st.task_id = item.task_id
         st.stage = "agent_running"
+        st.report = None
+        st.links = []
+        st.local_url = None
+        st.preexisting_changes = []
+        p.head_before = None
         err = await self._preflight(cfg)
         if err:
             st.stage = "failed"
             await self._changed(cfg.id)
             await self._fail_task(item.task_id)
             return SubmitResult("failed", st, error=err)
+        if st.current_branch:
+            p.head_before = await self._rev(cfg, "HEAD")
         step = self._begin(st, "agent", "starting Claude Code in place")
         await self._changed(cfg.id)
         try:
             agent = await self.orch.start_agent(cfg, item.prompt, task_id=item.task_id, skills=item.skills,
-                                                use_worktree=False)
+                                                use_worktree=False,
+                                                workspace_note=rpt.workspace_note(st.preexisting_changes))
         except Exception as exc:
             msg = str(exc) or repr(exc)
             self._end(step, "failed", f"could not start the agent: {msg}")
@@ -466,7 +489,27 @@ class ShipService:
             self._end(step, "ok", out or "up to date")
         else:
             st.steps.append(ShipStep(name="pull", status="skipped", detail="pull_before_start is off"))
+        await self._record_preexisting(cfg)
         return None
+
+    async def _record_preexisting(self, cfg: ProjectConfig) -> None:
+        """Files the user already had modified/untracked: told to the agent (don't revert) and shown in the UI.
+        Informational only, never a failure."""
+        st = self.state(cfg)
+        rc, out = await self._git(cfg, "status", "--porcelain", "--untracked-files=all", timeout=30)
+        if rc != 0:
+            st.steps.append(ShipStep(name="workspace", status="skipped", detail=f"git status failed: {out}"[:500],
+                                     finished_at=now()))
+            return
+        st.preexisting_changes = rpt.parse_porcelain(out)
+        files = st.preexisting_changes
+        if files:
+            shown = "\n".join(files[:30]) + (f"\n(+{len(files) - 30} more)" if len(files) > 30 else "")
+            detail = (f"{len(files)} file{'s' if len(files) != 1 else ''} already had uncommitted changes; "
+                      f"left as they are and the agent was told not to revert them:\n{shown}")
+        else:
+            detail = "clean: no uncommitted changes before the agent started"
+        st.steps.append(ShipStep(name="workspace", status="ok", detail=detail, started_at=now(), finished_at=now()))
 
     # ------------------------------------------------------------------ agent events
     async def on_event(self, e: Event) -> None:
@@ -474,6 +517,8 @@ class ShipService:
             return
         if e.type == "agent.completed":
             outcome = "completed"
+            if isinstance(e.data.get("result"), str):
+                self._results[e.agent_id] = e.data["result"]
         elif e.type == "agent.failed":
             outcome = "failed"
         else:
@@ -505,6 +550,7 @@ class ShipService:
         step = next((s for s in reversed(st.steps) if s.name == "agent"), None) or self._begin(st, "agent")
         if outcome == "completed":
             self._end(step, "ok", (summary or "agent completed")[-2000:])
+            st.report = await self._build_report(cfg, agent_id, summary)
             await self._changed(pid)
             self._spawn(self._post_agent(cfg))
         else:
@@ -512,6 +558,60 @@ class ShipService:
             st.stage = "failed"
             await self._changed(pid)
             await self.drain(cfg)
+
+    # ------------------------------------------------------------------ report
+    def _raw_result(self, agent_id: str) -> str | None:
+        if agent_id in self._results:
+            return self._results.pop(agent_id)
+        raw = Path(self.orch.settings.data_dir) / "agents" / f"{agent_id}.raw.jsonl"
+        try:
+            lines = raw.read_text(errors="replace").splitlines()
+        except OSError:
+            return None
+        for line in reversed(lines):
+            if '"result"' not in line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(ev, dict) and ev.get("type") == "result" and isinstance(ev.get("result"), str):
+                return ev["result"]
+        return None
+
+    async def _build_report(self, cfg: ProjectConfig, agent_id: str, summary: str):
+        report = rpt.parse_ship_report(self._raw_result(agent_id) or summary)
+        head = self._projects[cfg.id].head_before
+        if head:
+            rc, out = await self._git(cfg, "log", "--no-color", "--format=%h %s", f"{head}..HEAD", timeout=15)
+            if rc == 0:
+                report.commits = [x for x in out.splitlines() if x.strip()][:50]
+        return report
+
+    async def check_report_item(self, cfg: ProjectConfig, section: str, index: int, checked: bool) -> ShipState:
+        p = self._proj(cfg)
+        st = p.state
+        if st.report is None:
+            raise ShipError(409, f"{cfg.name} has no ship report yet")
+        if section not in ("fixed", "not_fixed"):
+            raise ShipError(400, "section must be 'fixed' or 'not_fixed'")
+        items = st.report.fixed if section == "fixed" else st.report.not_fixed
+        if not 0 <= index < len(items):
+            raise ShipError(404, f"no {section} item #{index} (report has {len(items)})")
+        items[index].checked = bool(checked)
+        await self._changed(cfg.id)
+        return st
+
+    async def _chat(self, pid: str, content: str) -> None:
+        """Assistant chat message (persisted like chat replies, published as chat.message)."""
+        st = self._projects[pid].state
+        m = ChatMessage(role="assistant", content=content, provider="system")
+        try:
+            self.orch.db.save_chat(m)
+        except Exception as exc:
+            log.error("could not save ship chat message: %r", exc)
+        await self.orch.bus.publish(Event(type="chat.message", project_id=pid, agent_id=st.agent_id,
+                                          task_id=st.task_id, data=m.model_dump(mode="json")))
 
     # ------------------------------------------------------------------ checks + dev server
     async def rerun_checks(self, cfg: ProjectConfig) -> ShipState:
@@ -521,7 +621,7 @@ class ShipService:
             reason = self.busy_reason(cfg)
             if reason:
                 raise ShipError(409, f"can't run checks now: {reason}")
-            p.state.steps = [s for s in p.state.steps if s.name in ("branch", "pull", "agent")]
+            p.state.steps = [s for s in p.state.steps if s.name in ("branch", "pull", "workspace", "agent")]
             p.state.stage = "checking"
             await self._changed(cfg.id)
         self._spawn(self._post_agent(cfg))
@@ -557,6 +657,9 @@ class ShipService:
             st.commits_ahead, _ = await self._commits_ahead(cfg, fetch=True)
             st.stage = "checks_failed"
             await self._changed(pid)
+            if st.report is not None:
+                bad = [s.name for s in st.steps if s.status == "failed" and s.name in cfg.ship.checks]
+                await self._chat(pid, rpt.ready_message(cfg, st, failed_checks=bad))
             await self.drain(cfg)
             return
 
@@ -588,7 +691,10 @@ class ShipService:
         elif ahead == 0:
             st.steps.append(ShipStep(name="commits", status="ok", started_at=now(), finished_at=now(),
                                      detail=f"nothing to push: `{st.current_branch}` matches origin {note}".strip()))
+        st.links = rpt.build_links(cfg, st.local_url)
         await self._changed(pid)
+        if st.report is not None:
+            await self._chat(pid, rpt.ready_message(cfg, st))
         await self.drain(cfg)
 
     # ------------------------------------------------------------------ push / promote (user click only)
@@ -622,14 +728,18 @@ class ShipService:
             step = self._begin(st, "push", f"$ {cmd}")
             await self._changed(cfg.id)
         rc, out = await run_command(shlex.split(cmd), self._path_of(cfg), self.git_timeout_s)
-        if rc == 0:
+        pushed = rc == 0
+        if pushed:
             self._end(step, "ok", out or "pushed")
             st.stage = "pushed"
+            st.links = rpt.build_links(cfg, st.local_url)
         else:
             self._end(step, "failed", f"{out}\n[push failed: {'timed out' if rc is None else f'exit {rc}'}]".strip())
             st.stage = "ready_to_push"
         st.commits_ahead, _ = await self._commits_ahead(cfg, fetch=False)
         await self._changed(cfg.id)
+        if pushed:
+            await self._chat(cfg.id, rpt.pushed_message(cfg, st, cfg.ship.branch or st.current_branch))
         if p.queue:
             self._spawn(self.drain(cfg))
         return st

@@ -2,7 +2,11 @@
 
 import Link from "next/link";
 import { MessageSquare, Rocket } from "lucide-react";
-import { useStore, selectRunningAgents } from "@/lib/store";
+import { useShallow } from "zustand/react/shallow";
+import { useStore, isAgentActive } from "@/lib/store";
+import { progressPercent } from "@/lib/progress";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AgentProgressView } from "@/components/agents/agent-progress";
 import { Dot } from "@/components/common/status";
 import { UsagePill } from "./usage-pill";
 import { ConnectionBadge } from "./connection-badge";
@@ -38,8 +42,57 @@ function ReadyToPushPill() {
   );
 }
 
+function RunningAgentsPill() {
+  const active = useStore(useShallow((s) => s.agents.filter(isAgentActive)));
+  const projects = useStore((s) => s.projects);
+  const running = active.length;
+  const pcts = active.map((a) => progressPercent(a.progress)).filter((x): x is number => x !== null);
+  const avg = pcts.length ? pcts.reduce((x, y) => x + y, 0) / pcts.length : null;
+  const pill = (
+    <Link
+      href="/agents"
+      className="relative hidden items-center gap-2 overflow-hidden rounded-full border border-white/[0.07] px-2.5 py-1 font-mono text-[11px] text-white/60 transition-colors hover:border-white/15 hover:text-white/85 sm:flex"
+    >
+      <Dot color={running ? "#4ade80" : "#52525b"} pulse={running > 0} className="size-1.5 [&>span]:size-1.5" />
+      <span className="tabular-nums">{running}</span> agent{running === 1 ? "" : "s"} running
+      {avg !== null && <span className="text-white/40 tabular-nums">· {Math.round(avg)}%</span>}
+      {avg !== null && (
+        <span className="absolute inset-x-3 bottom-0 h-px bg-white/[0.06]">
+          <span className="absolute inset-y-0 left-0 bg-[#4ade80] transition-[width] duration-700" style={{ width: `${avg}%`, boxShadow: "0 0 6px #4ade80" }} />
+        </span>
+      )}
+    </Link>
+  );
+  if (!running) return pill;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="hidden sm:flex" />}>{pill}</TooltipTrigger>
+      <TooltipContent side="bottom" className="w-72 max-w-72 flex-col items-stretch gap-2.5 bg-[#12141b] p-3 text-white ring-1 ring-white/10">
+        {active.slice(0, 6).map((a) => {
+          const p = projects.find((x) => x.id === a.project_id);
+          const color = p?.color ?? "#7c9cff";
+          return (
+            <div key={a.id} className="min-w-0">
+              <div className="mb-1 flex items-center gap-1.5 text-[11.5px]">
+                <span className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />
+                <span className="shrink-0 text-white/85">{p?.name ?? a.project_id ?? "agent"}</span>
+                <span className="min-w-0 truncate text-white/40">{a.task}</span>
+              </div>
+              {a.progress ? (
+                <AgentProgressView progress={a.progress} variant="mini" color={color} />
+              ) : (
+                <div className="font-mono text-[10.5px] text-white/40">working…</div>
+              )}
+            </div>
+          );
+        })}
+        {active.length > 6 && <div className="font-mono text-[10px] text-white/35">+{active.length - 6} more</div>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function TopBar() {
-  const running = useStore(selectRunningAgents);
 
   return (
     <header className="sticky top-0 z-40 border-b border-white/[0.05] bg-[#07080b]/75 backdrop-blur-md">
@@ -49,13 +102,7 @@ export function TopBar() {
           <span className="text-[15px] font-medium tracking-tight">TanayOS</span>
         </Link>
 
-        <Link
-          href="/agents"
-          className="hidden items-center gap-2 rounded-full border border-white/[0.07] px-2.5 py-1 font-mono text-[11px] text-white/60 transition-colors hover:border-white/15 hover:text-white/85 sm:flex"
-        >
-          <Dot color={running ? "#4ade80" : "#52525b"} pulse={running > 0} className="size-1.5 [&>span]:size-1.5" />
-          <span className="tabular-nums">{running}</span> agent{running === 1 ? "" : "s"} running
-        </Link>
+        <RunningAgentsPill />
 
         <ReadyToPushPill />
 

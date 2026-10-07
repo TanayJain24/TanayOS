@@ -96,6 +96,7 @@ class AgentManager(Protocol):
         task_id: str | None = None,
         skill_context: str = "",
         use_worktree: bool = True,
+        workspace_note: str = "",  # extra Workspace instructions (ship workflow: todos, subagents, ship-report)
     ) -> Agent: ...
 
     async def stop(self, agent_id: str) -> Agent: ...

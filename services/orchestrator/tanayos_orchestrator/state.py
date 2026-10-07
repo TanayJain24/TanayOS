@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +33,14 @@ from .settings import Settings
 log = logging.getLogger("tanayos.orchestrator")
 
 TERMINAL_AGENT = {AgentStatus.COMPLETED, AgentStatus.FAILED, AgentStatus.STOPPED}
+
+
+def _accepts(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 class Orchestrator:
@@ -298,12 +307,18 @@ class Orchestrator:
 
     async def start_agent(
         self, cfg: ProjectConfig, prompt: str, *, task_id: str | None = None, skills: list[str] | None = None,
-        use_worktree: bool = True,
+        use_worktree: bool = True, workspace_note: str = "",
     ) -> Agent:
         ctx = self.skill_context(list(skills if skills is not None else cfg.skills))
+        extra: dict[str, Any] = {}
+        if workspace_note:
+            if _accepts(self.agent_manager.start, "workspace_note"):
+                extra["workspace_note"] = workspace_note
+            else:  # a manager without the kwarg: still deliver the instructions
+                ctx = (ctx + "\n\n" if ctx else "") + workspace_note
         agent = await self.agent_manager.start(
             project=self.agent_project_config(cfg), prompt=prompt, task_id=task_id, skill_context=ctx,
-            use_worktree=use_worktree,
+            use_worktree=use_worktree, **extra,
         )
         if agent.project_id is None:
             agent.project_id = cfg.id
@@ -370,6 +385,8 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ events
     async def on_event(self, e: Event) -> None:
+        if e.type == "agent.progress":
+            return  # high-volume + derived: the live Agent.progress (and agent state.json) hold the latest
         self.db.save_event(e)
         if e.project_id and e.type not in ("usage.claude",):
             self.db.touch_project(e.project_id, e.ts)

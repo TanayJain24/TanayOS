@@ -15,6 +15,8 @@ import { Page } from "@/components/common/page";
 import { AgentTerminal } from "./terminal";
 import { DiffView } from "./diff-view";
 import { ShipPanel } from "@/components/projects/ship-panel";
+import { hasProgress } from "@/lib/progress";
+import { AgentProgressView } from "./agent-progress";
 
 export function AgentDetail({ id }: { id: string }) {
   const agent = useStore((s) => s.agents.find((a) => a.id === id));
@@ -107,6 +109,10 @@ export function AgentDetail({ id }: { id: string }) {
 
       {agent.summary && !active && (
         <div className="mb-4 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-sm text-white/65">{agent.summary}</div>
+      )}
+
+      {hasProgress(agent.progress) && (
+        <AgentProgressView progress={agent.progress} variant="full" color={project?.color ?? "#7c9cff"} active={active} className="mb-4" />
       )}
 
       <div className={diff.open ? "grid gap-4 lg:grid-cols-2" : "grid gap-4"}>

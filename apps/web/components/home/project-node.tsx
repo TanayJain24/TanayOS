@@ -4,7 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle, Clock, FileDiff, GitBranch, GitCommitHorizontal, Rocket } from "lucide-react";
-import type { Project, ShipStage } from "@/lib/types";
+import type { AgentProgress, Project, ShipStage } from "@/lib/types";
+import { AgentProgressView } from "@/components/agents/agent-progress";
 import { SHIP_ATTENTION, SHIP_STAGE } from "@/lib/ship";
 import { PROJECT_STATUS_COLOR, relTime } from "@/lib/format";
 import { useNow } from "@/lib/use-now";
@@ -16,6 +17,10 @@ export interface NodeState {
   ship?: ShipStage;
   /** "pushed" only needs attention when there's a promote step still to do */
   canPromote?: boolean;
+  /** Progress of the project's running agent (TodoWrite plan / subagents), when known. */
+  progress?: AgentProgress | null;
+  /** 0–100, null = no plan yet (ring keeps spinning). */
+  percent?: number | null;
 }
 
 const monogram = (name: string) => {
@@ -80,8 +85,32 @@ export function ProjectNode({
           }}
         />
 
-        {/* rotating ring when an agent is running */}
-        {state.agents > 0 && (
+        {/* progress ring: arc = percent of the agent's plan, with a faint orbiting glint */}
+        {state.agents > 0 && state.percent != null && (
+          <svg viewBox="0 0 100 100" className="absolute -inset-[7px] h-[calc(100%+14px)] w-[calc(100%+14px)]" aria-hidden>
+            <circle cx="50" cy="50" r="47" fill="none" stroke={color} strokeOpacity="0.15" strokeWidth="1.5" />
+            <circle
+              cx="50"
+              cy="50"
+              r="47"
+              fill="none"
+              stroke={state.percent >= 100 ? "#4ade80" : color}
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              pathLength={100}
+              strokeDasharray={`${Math.max(2, state.percent)} 100`}
+              transform="rotate(-90 50 50)"
+              style={{ transition: "stroke-dasharray 0.8s ease-out", filter: `drop-shadow(0 0 3px ${color})` }}
+            />
+          </svg>
+        )}
+        {state.agents > 0 && state.percent != null && (
+          <svg viewBox="0 0 100 100" className="animate-orbit-spin absolute -inset-[7px] h-[calc(100%+14px)] w-[calc(100%+14px)] opacity-60" aria-hidden>
+            <circle cx="50" cy="50" r="47" fill="none" stroke="white" strokeOpacity="0.5" strokeWidth="1" strokeLinecap="round" strokeDasharray="6 290" />
+          </svg>
+        )}
+        {/* rotating ring when an agent is running without a plan yet */}
+        {state.agents > 0 && state.percent == null && (
           <svg viewBox="0 0 100 100" className="animate-orbit-spin absolute -inset-[7px] h-[calc(100%+14px)] w-[calc(100%+14px)]" aria-hidden>
             <circle cx="50" cy="50" r="47" fill="none" stroke={color} strokeOpacity="0.15" strokeWidth="1.5" />
             <circle cx="50" cy="50" r="47" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeDasharray="60 236" />
@@ -126,6 +155,11 @@ export function ProjectNode({
       >
         <div className={dim ? "truncate text-[13px] text-white/50" : "truncate text-[13px] text-white/90"}>{p.name}</div>
         <div className="mt-0.5 flex items-center justify-center gap-1.5 overflow-hidden font-mono text-[10px] whitespace-nowrap text-white/35">
+          {state.agents > 0 && state.percent != null && (
+            <span className="rounded-sm px-1 text-black tabular-nums" style={{ background: color }}>
+              {Math.round(state.percent)}%
+            </span>
+          )}
           <span style={{ color: PROJECT_STATUS_COLOR[p.status] }}>{p.status.toLowerCase()}</span>
           {narrow ? (
             state.agents > 0 && <span>· {state.agents} ag</span>
@@ -140,12 +174,26 @@ export function ProjectNode({
         </div>
       </div>
 
-      <AnimatePresence>{hover && <HoverCard project={p} above={above} color={color} ship={state.ship} />}</AnimatePresence>
+      <AnimatePresence>
+        {hover && <HoverCard project={p} above={above} color={color} ship={state.ship} progress={state.agents > 0 ? state.progress : null} />}
+      </AnimatePresence>
     </motion.div>
   );
 }
 
-function HoverCard({ project: p, above, color, ship }: { project: Project; above: boolean; color: string; ship?: ShipStage }) {
+function HoverCard({
+  project: p,
+  above,
+  color,
+  ship,
+  progress,
+}: {
+  project: Project;
+  above: boolean;
+  color: string;
+  ship?: ShipStage;
+  progress?: AgentProgress | null;
+}) {
   const now = useNow();
   const g = p.git;
   return (
@@ -163,6 +211,7 @@ function HoverCard({ project: p, above, color, ship }: { project: Project; above
         <span className="text-sm text-white">{p.name}</span>
       </div>
       {p.description && <p className="mb-2.5 line-clamp-2 text-xs text-white/45">{p.description}</p>}
+      {progress && <AgentProgressView progress={progress} variant="mini" color={color} className="mb-2.5" />}
       <dl className="space-y-1.5 font-mono text-[11px] text-white/70">
         {g?.is_repo ? (
           <>

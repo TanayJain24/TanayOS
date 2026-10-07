@@ -137,7 +137,7 @@ class FallbackAgentManager:
     _msg = "Agent manager unavailable: `tanayos_agents` is not installed or failed to load."
 
     async def start(self, *, project: ProjectConfig, prompt: str, task_id: str | None = None,
-                    skill_context: str = "", use_worktree: bool = True) -> Agent:
+                    skill_context: str = "", use_worktree: bool = True, workspace_note: str = "") -> Agent:
         raise AgentManagerUnavailable(self._msg)
 
     async def stop(self, agent_id: str) -> Agent:

@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 # pre-approved and — because nobody can answer a prompt in print mode — gets denied.
 DEFAULT_ALLOWED_TOOLS: list[str] = [
     "Read", "Edit", "MultiEdit", "Write", "Glob", "Grep", "LS", "NotebookEdit", "TodoWrite",
+    # newer Claude Code plans with Task* tools instead of TodoWrite (the user watches it as a progress bar)
+    "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
     # subagents: one session per folder, but it may fan out its own helpers
     "Agent", "Task",
     # tests / builds / package scripts
@@ -62,6 +64,7 @@ class AgentSettings:
     extra_args: list[str] = field(default_factory=list)
     git_bin: str = "git"
     buffer_chunks: int = 5000
+    progress_interval_s: float = 0.5  # agent.progress throttle (todo/subagent changes publish immediately)
     stop_grace_s: float = 5.0
     cols: int = 120
     rows: int = 40

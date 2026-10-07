@@ -160,8 +160,25 @@ body::before {
   animation: soft-pulse 3.2s ease-in-out infinite;
 }
 
+/* indeterminate progress (agent has no todo list yet) */
+@keyframes indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+.animate-indeterminate {
+  animation: indeterminate 1.5s cubic-bezier(0.45, 0, 0.35, 1) infinite;
+}
+/* moving sheen on a determinate bar while the agent is still working */
+@keyframes sheen {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
+.animate-sheen {
+  animation: sheen 2.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-orbit-spin, .animate-orbit-slow, .animate-dash-flow, .animate-soft-pulse {
+  .animate-orbit-spin, .animate-orbit-slow, .animate-dash-flow, .animate-soft-pulse, .animate-indeterminate, .animate-sheen {
     animation: none;
   }
 }

@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { useStore, projectAgentCount, projectHasFailure } from "@/lib/store";
 import { useElementSize } from "@/lib/use-size";
 import { shipIsWarning } from "@/lib/ship";
+import { progressPercent, projectProgress } from "@/lib/progress";
 import { Core } from "./core";
 import { ProjectNode, type NodeState } from "./project-node";
 
@@ -59,7 +60,9 @@ export function Orbit() {
         active: p.status === "ACTIVE",
         ship,
         canPromote: ships[p.id]?.can_promote,
+        progress: agentCount > 0 ? projectProgress(agents, p.id) : null,
       };
+      state.percent = progressPercent(state.progress);
       return {
         p,
         x: layout.cx + layout.rx * Math.cos(angle),

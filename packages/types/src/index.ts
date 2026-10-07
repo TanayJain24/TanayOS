@@ -66,11 +66,34 @@ export type ShipStage =
   | "ready_to_push" | "pushing" | "pushed" | "promoting" | "promoted" | "failed";
 
 export interface ShipStep {
-  name: string; // "branch", "pull", "agent", "npm run lint", "dev server", "commits", "push", "promote"
+  name: string; // "branch", "pull", "workspace", "agent", "npm run lint", "dev server", "commits", "push", "promote"
   status: "pending" | "running" | "ok" | "failed" | "skipped";
   detail: string; // last ~40 lines of output or an explanation
   started_at: string | null;
   finished_at: string | null;
+}
+
+export interface ReportItem {
+  title: string;
+  detail: string;
+  files: string[];
+  how_to_verify: string; // concrete steps on the running site
+  blocker: string; // not_fixed items: what stopped it / what's needed
+  checked: boolean; // ticked by the user via POST .../ship/report/check
+}
+
+/** Parsed from the ```ship-report JSON block Claude ends with; commits filled from git. */
+export interface ShipReport {
+  summary: string;
+  fixed: ReportItem[];
+  not_fixed: ReportItem[];
+  notes: string[]; // "No structured report: ..." when Claude didn't produce a valid block
+  commits: string[]; // "abc1234 Fix countdown"
+}
+
+export interface ShipLink {
+  label: string; // "Local" | "Staging"
+  url: string;
 }
 
 export interface ShipState {
@@ -84,6 +107,9 @@ export interface ShipState {
   can_push: boolean;
   can_promote: boolean;
   queue: string[]; // prompts waiting for the folder
+  report: ShipReport | null; // set when the agent completes
+  links: ShipLink[]; // set at ready_to_push and after push: Local, plus Staging when it differs
+  preexisting_changes: string[]; // files the user had modified/untracked before the agent started
   branch: string | null; // ship.branch (required)
   current_branch: string | null; // actual `git rev-parse --abbrev-ref HEAD`
   updated_at: string;
@@ -111,6 +137,30 @@ export interface Task {
   related_files: string[];
 }
 
+export interface TodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+export interface SubagentInfo {
+  id: string; // the Agent/Task tool_use id
+  description: string;
+  status: "running" | "completed" | "failed";
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+/** Live from Claude's stream-json; also the data of the "agent.progress" event. */
+export interface AgentProgress {
+  todos: TodoItem[];
+  done: number;
+  total: number;
+  percent: number | null; // null until Claude writes a todo list
+  current: string | null; // in_progress todo, else latest tool activity ("Editing server.py")
+  subagents: SubagentInfo[];
+  tool_calls: number;
+}
+
 export interface Agent {
   id: string;
   type: "claude_code" | "shell";
@@ -126,7 +176,8 @@ export interface Agent {
   git_branch: string | null;
   worktree_path: string | null;
   exit_code: number | null;
-  summary: string | null;
+  summary: string | null; // final result text, ship-report block stripped
+  progress: AgentProgress;
 }
 
 export type Intent =
@@ -222,7 +273,7 @@ export interface ModelInfo {
 export type EventType =
   | "project.created" | "project.updated"
   | "task.created" | "task.started" | "task.updated" | "task.completed" | "task.failed"
-  | "agent.started" | "agent.status" | "agent.output" | "agent.completed" | "agent.failed"
+  | "agent.started" | "agent.status" | "agent.output" | "agent.progress" | "agent.completed" | "agent.failed"
   | "model.request" | "model.response"
   | "chat.message"
   | "usage.claude" | "usage.warning"

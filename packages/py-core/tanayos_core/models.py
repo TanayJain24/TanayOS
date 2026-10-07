@@ -111,6 +111,24 @@ class ShipStep(BaseModel):
     finished_at: datetime | None = None
 
 
+class ReportItem(BaseModel):
+    title: str  # e.g. "Race the AI: countdown never starts"
+    detail: str = ""  # what was changed / why
+    files: list[str] = []
+    how_to_verify: str = ""  # concrete steps to check it on staging / localhost
+    blocker: str = ""  # for not_fixed items: what stopped it / what's needed
+    checked: bool = False  # user ticked it off while verifying
+
+
+class ShipReport(BaseModel):
+    """Parsed from the ```ship-report JSON block Claude is asked to end with (see ShipService)."""
+    summary: str = ""
+    fixed: list[ReportItem] = []
+    not_fixed: list[ReportItem] = []
+    notes: list[str] = []  # anything else the user must know (migrations, env, pre-existing changes)
+    commits: list[str] = []  # "abc1234 Fix countdown" filled by TanayOS from git, not by Claude
+
+
 class ShipState(BaseModel):
     project_id: str
     stage: ShipStage = "idle"
@@ -122,6 +140,9 @@ class ShipState(BaseModel):
     can_push: bool = False
     can_promote: bool = False
     queue: list[str] = []  # prompts waiting for the folder
+    report: ShipReport | None = None
+    links: list[dict[str, str]] = []  # [{label, url}] shown after push: staging URL, localhost
+    preexisting_changes: list[str] = []  # files the user had modified before the agent started
     branch: str | None = None  # ship.branch (what the folder must be on)
     current_branch: str | None = None  # what `git rev-parse --abbrev-ref HEAD` says right now
     updated_at: datetime = Field(default_factory=now)
@@ -168,6 +189,30 @@ class Task(BaseModel):
     related_files: list[str] = []
 
 
+class TodoItem(BaseModel):
+    content: str
+    status: Literal["pending", "in_progress", "completed"] = "pending"
+
+
+class SubagentInfo(BaseModel):
+    id: str  # the Agent/Task tool_use id
+    description: str = ""
+    status: Literal["running", "completed", "failed"] = "running"
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class AgentProgress(BaseModel):
+    """Derived live from Claude's stream-json: TodoWrite gives the plan, Agent/Task tool calls give subagents."""
+    todos: list[TodoItem] = []
+    done: int = 0
+    total: int = 0
+    percent: float | None = None  # None until Claude writes a todo list
+    current: str | None = None  # in_progress todo, else the latest tool activity ("Editing server.py")
+    subagents: list[SubagentInfo] = []
+    tool_calls: int = 0
+
+
 class Agent(BaseModel):
     id: str = Field(default_factory=lambda: new_id("agent"))
     type: Literal["claude_code", "shell"] = "claude_code"
@@ -184,6 +229,7 @@ class Agent(BaseModel):
     worktree_path: str | None = None
     exit_code: int | None = None
     summary: str | None = None  # final result text when available
+    progress: AgentProgress = AgentProgress()
 
 
 # ---------- Router ----------
@@ -300,7 +346,7 @@ class ModelInfo(BaseModel):
 EventType = Literal[
     "project.created", "project.updated",
     "task.created", "task.started", "task.updated", "task.completed", "task.failed",
-    "agent.started", "agent.status", "agent.output", "agent.completed", "agent.failed",
+    "agent.started", "agent.status", "agent.output", "agent.progress", "agent.completed", "agent.failed",
     "model.request", "model.response",
     "chat.message",
     "usage.claude", "usage.warning",

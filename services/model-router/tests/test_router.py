@@ -170,3 +170,45 @@ def test_unreachable_ollama_is_fast(settings, projects):
 def test_fallback_prefers_system_for_state_words(settings, projects, down_provider):
     d = run(build_router(settings, provider=down_provider).route("hmm, the agents — status?", projects))
     assert d.intent == "system_query"
+
+
+SCENARIOS = [
+    ("the 3d race against the ai wasn't working for me last time, fix it", "racing-ai"),
+    ("check supabase for all the bugs and fix them", "pantheon"),
+]
+
+
+@pytest.mark.parametrize("message,project", SCENARIOS)
+def test_user_scenarios_start_without_confirm(message, project, settings, projects, down_provider):
+    """chat.coding_task only auto-starts on confident rules decisions (no confirm button)."""
+    d = run(build_router(settings, provider=down_provider).route(message, projects))
+    assert d.intent == "coding_task" and d.project == project, d
+    assert d.decided_by == "rules" and d.confidence >= 0.8 and d.risk.value != "high", d
+
+
+@pytest.mark.parametrize("message,project", SCENARIOS)
+def test_user_scenarios_with_real_project_configs(message, project):
+    """Same check against the real projects/*.yaml (read-only), so alias edits can't silently break it."""
+    import glob
+    from pathlib import Path
+
+    import yaml
+    from tanayos_core.models import ProjectConfig
+    from tanayos_router.rules import apply_rules
+
+    root = Path(__file__).resolve().parents[3] / "projects"
+    files = sorted(glob.glob(str(root / "*.yaml")))
+    if not files:
+        pytest.skip("no projects/*.yaml")
+    cfgs = [ProjectConfig.model_validate({"id": Path(f).stem, **(yaml.safe_load(open(f)) or {})}) for f in files]
+    d = apply_rules(message, cfgs)
+    assert d.intent == "coding_task" and d.project == project and d.confidence >= 0.8, d
+
+
+@pytest.mark.parametrize("message", [
+    "is the sim running?", "what does not running mean in evo?", "how do I fix the lessons page in pantheon?",
+])
+def test_fix_signals_dont_overreach(message, settings, projects, down_provider):
+    from tanayos_router.rules import apply_rules
+
+    assert apply_rules(message, projects).intent != "coding_task"

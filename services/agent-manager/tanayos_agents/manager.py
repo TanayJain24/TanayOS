@@ -21,15 +21,26 @@ from pathlib import Path
 from typing import Any
 
 from tanayos_core import Agent, AgentStatus, Event, EventBus, ProjectConfig
-from tanayos_core.models import now
+from tanayos_core.models import AgentProgress, now
 
 from . import git as g
 from .config import AgentSettings, slugify
+from .progress import MAJOR, NONE, ProgressTracker
 from .render import DIM, RESET, StreamRenderer, crlf
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 ACTIVE = {AgentStatus.QUEUED, AgentStatus.STARTING, AgentStatus.RUNNING, AgentStatus.WAITING}
 FINISHED = {AgentStatus.COMPLETED, AgentStatus.FAILED, AgentStatus.STOPPED}
+# The ship workflow asks Claude to end with a ```ship-report JSON block; it's parsed by the orchestrator
+# from the raw result (agent.completed data.result) and stripped from Agent.summary for display.
+_SHIP_REPORT = re.compile(r"\n?```[ \t]*(?:json[ \t]+)?ship-report[^\n]*\n.*?(?:```|\Z)", re.DOTALL | re.IGNORECASE)
+
+
+def strip_ship_report(text: str) -> str:
+    out = _SHIP_REPORT.sub("", text or "").strip()
+    if out or not text:
+        return out
+    return "Done (see the report)."
 
 
 class AgentError(RuntimeError):
@@ -45,6 +56,7 @@ class _Record:
     agent: Agent
     user_prompt: str
     skill_context: str = ""
+    workspace_note: str = ""
     project: dict = field(default_factory=dict)
     repo_root: str | None = None
     base_sha: str | None = None
@@ -58,6 +70,7 @@ class _Record:
             "agent": self.agent.model_dump(mode="json"),
             "user_prompt": self.user_prompt,
             "skill_context": self.skill_context,
+            "workspace_note": self.workspace_note,
             "project": self.project,
             "repo_root": self.repo_root,
             "base_sha": self.base_sha,
@@ -77,6 +90,9 @@ class _Run:
     log_f: Any = None
     raw_f: Any = None
     linebuf: str = ""
+    tracker: ProgressTracker = field(default_factory=ProgressTracker)
+    progress_published_at: float = 0.0
+    progress_dirty: bool = False
     decoder: Any = field(default_factory=lambda: codecs.getincrementaldecoder("utf-8")(errors="replace"))
 
 
@@ -119,7 +135,8 @@ class ClaudeAgentManager:
             except Exception:
                 continue
             rec = _Record(agent=agent, user_prompt=item.get("user_prompt", agent.task),
-                          skill_context=item.get("skill_context", ""), project=item.get("project") or {},
+                          skill_context=item.get("skill_context", ""),
+                          workspace_note=item.get("workspace_note", ""), project=item.get("project") or {},
                           repo_root=item.get("repo_root"), base_sha=item.get("base_sha"),
                           created_worktree=bool(item.get("created_worktree")),
                           worktree_removed=bool(item.get("worktree_removed")))
@@ -185,7 +202,9 @@ class ClaudeAgentManager:
 
     # ------------------------------------------------------------------ public API
     async def start(self, *, project: ProjectConfig, prompt: str, task_id: str | None = None,
-                    skill_context: str = "", use_worktree: bool = True) -> Agent:
+                    skill_context: str = "", use_worktree: bool = True, workspace_note: str = "") -> Agent:
+        """workspace_note: extra instructions appended to the prompt's Workspace section (the ship
+        workflow uses it for the todo/subagent/ship-report instructions and pre-existing changes)."""
         path = Path(project.path).expanduser()
         if not path.is_dir():
             raise FileNotFoundError(f"project path does not exist: {path}")
@@ -193,7 +212,7 @@ class ClaudeAgentManager:
         agent = Agent(project_id=project.id, task_id=task_id, working_directory=str(path),
                       status=AgentStatus.STARTING, task=prompt, model=self.settings.model)
         rec = _Record(agent=agent, user_prompt=prompt, skill_context=skill_context,
-                      project=project.model_dump(mode="json"),
+                      workspace_note=workspace_note, project=project.model_dump(mode="json"),
                       buffer=deque(maxlen=self.settings.buffer_chunks))
         gb = self.settings.git_bin
         async with self._get_lock():
@@ -363,6 +382,11 @@ class ClaudeAgentManager:
                 "Commit when done with a normal commit message. Do NOT push: the user will be asked "
                 "before any push. Follow the repository's CLAUDE.md."
             )
+        if rec.workspace_note.strip():
+            if parts and parts[-1].startswith("## Workspace"):
+                parts[-1] += "\n\n" + rec.workspace_note.strip()
+            else:
+                parts.append("## Workspace\n\n" + rec.workspace_note.strip())
         if not parts:
             return rec.user_prompt
         parts.append("## Task\n\n" + rec.user_prompt.strip())
@@ -422,7 +446,8 @@ class ClaudeAgentManager:
             return
         os.close(slave)
         os.set_blocking(master, False)
-        run = _Run(proc=proc, master_fd=master, queue=asyncio.Queue())
+        a.progress = AgentProgress()
+        run = _Run(proc=proc, master_fd=master, queue=asyncio.Queue(), tracker=ProgressTracker(a.progress))
         run.log_f = open(self._log_path(a.id), "a", encoding="utf-8")
         run.raw_f = open(self._raw_path(a.id), "a", encoding="utf-8")
         self._runs[a.id] = run
@@ -457,11 +482,35 @@ class ClaudeAgentManager:
             line = line.rstrip("\r")
             run.raw_f.write(line + "\n")
             await self._emit(rec, run, run.renderer.render_line(line))
+            await self._track(rec, run, line)
         if final and run.linebuf.strip():
             line, run.linebuf = run.linebuf.rstrip("\r"), ""
             run.raw_f.write(line + "\n")
             await self._emit(rec, run, run.renderer.render_line(line))
+            await self._track(rec, run, line)
         run.raw_f.flush()
+
+    async def _track(self, rec: _Record, run: _Run, line: str) -> None:
+        level = run.tracker.feed_line(line)
+        if level == NONE:
+            return
+        if level == MAJOR:  # todo / subagent change: always publish (and persist)
+            self._save_state()
+            await self._publish_progress(rec, run)
+        elif time.monotonic() - run.progress_published_at >= self.settings.progress_interval_s:
+            await self._publish_progress(rec, run)
+        else:
+            run.progress_dirty = True
+
+    async def _publish_progress(self, rec: _Record, run: _Run) -> None:
+        run.progress_dirty = False
+        run.progress_published_at = time.monotonic()
+        await self._publish("agent.progress", rec, rec.agent.progress.model_dump(mode="json"))
+
+    async def _flush_progress(self, rec: _Record, run: _Run, force: bool = False) -> None:
+        if run.progress_dirty and (force or time.monotonic() - run.progress_published_at
+                                   >= self.settings.progress_interval_s):
+            await self._publish_progress(rec, run)
 
     async def _pump(self, rec: _Record, run: _Run) -> None:
         a = rec.agent
@@ -472,6 +521,7 @@ class ClaudeAgentManager:
                 try:
                     data = await asyncio.wait_for(run.queue.get(), timeout=0.5)
                 except asyncio.TimeoutError:
+                    await self._flush_progress(rec, run)
                     if wait_task.done():
                         exited_at = exited_at or time.monotonic()
                         if time.monotonic() - exited_at > 2.0:  # a grandchild holds the PTY open
@@ -480,8 +530,12 @@ class ClaudeAgentManager:
                 if data is None:
                     break
                 await self._handle_text(rec, run, run.decoder.decode(data))
+                await self._flush_progress(rec, run)
             await self._handle_text(rec, run, run.decoder.decode(b"", final=True), final=True)
             rc = await wait_task
+            if run.tracker.finish("completed" if rc == 0 and not run.stopping else "failed") != NONE:
+                run.progress_dirty = True
+            await self._flush_progress(rec, run, force=True)
         finally:
             try:
                 asyncio.get_running_loop().remove_reader(run.master_fd)
@@ -508,7 +562,8 @@ class ClaudeAgentManager:
         if result.get("permission_denials"):
             info["permission_denials"] = len(result["permission_denials"])
         if result.get("result"):
-            a.summary = result["result"]
+            info["result"] = result["result"]  # raw text, incl. any ship-report block
+            a.summary = strip_ship_report(str(result["result"]))
         if run.stopping:
             a.summary = a.summary or "Stopped by user."
             await self._set_status(rec, AgentStatus.STOPPED, rc)

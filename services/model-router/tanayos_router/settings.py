@@ -44,13 +44,15 @@ def _bool(name: str, default: bool) -> bool:
 @dataclass
 class Settings:
     ollama_host: str = "http://127.0.0.1:11434"
-    local_model: str = "qwen3:8b"
+    local_model: str = "qwen3:4b-instruct"
     local_vision_model: str = "qwen2.5vl:7b"
     embed_model: str = ""  # empty -> local_model
+    local_answer_max_tokens: int = 400
     ollama_keep_alive: str = "2h"  # keep qwen3 loaded between chats (~5.6 GB RAM); reload costs ~25s on an M1
     ollama_num_ctx: int = 4096
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash,gemini-3.8-flash,gemini-flash-latest"
+    gemini_model_timeout_s: float = 30.0
     gemini_daily_limit: int = 200
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
     data_dir: Path = field(default_factory=lambda: REPO_ROOT / "data")

@@ -142,3 +142,36 @@ Implementation notes (orchestrator `ship.py` / `devserver.py`):
 - Dev server: `{running, url, pid, managed, listening, log}`; `stop` only kills servers TanayOS started; on orchestrator
   shutdown managed servers stop, user-started ones are left alone. `TANAYOS_NO_OPEN=1` disables `open`.
 - Hello WS payload gains `ship: {project_id: ShipState}`.
+
+## Progress & reports
+
+**Live progress.** The agent manager parses Claude's stream-json into `Agent.progress: AgentProgress`
+(`{todos: [{content, status}], done, total, percent|null, current|null, subagents: [{id, description, status:
+running|completed|failed, started_at, finished_at}], tool_calls}`):
+- `TodoWrite` input `{todos}` replaces the plan; newer `TaskCreate`/`TaskUpdate` tools add/update items the same way.
+- `Agent`/`Task` tool_use in the main session (`parent_tool_use_id` null) → subagent `running`; its tool_result →
+  `completed` (`is_error` → `failed`). Calls made inside subagents only count toward `tool_calls`/`current`.
+- `current` = the in_progress todo, else the latest tool activity ("Editing visualization/server.py").
+- WS event `agent.progress`, `data` = `AgentProgress`. Published immediately on every todo/subagent change, otherwise
+  at most every 0.5 s (`AgentSettings.progress_interval_s`), plus a final flush. Not stored in the events table;
+  `GET /api/agents[/{id}]` and the WS hello include the latest `progress`. Reset on restart.
+- `agent.completed` data gains `result` (raw final text). `Agent.summary` has any ship-report block stripped.
+
+**Ship report.** In-place (ship) runs append to the Workspace section of the prompt: write a todo list and keep it
+updated, use subagents for independent work, and end with a fenced `ship-report` JSON block
+`{summary, fixed: [{title, detail, files, how_to_verify}], not_fixed: [{title, detail, blocker}], notes}`.
+On completion it's parsed into `ShipState.report: ShipReport` (invalid/missing → `summary` = first ~400 chars of
+the result, `notes` = ["No structured report: ..."]); `report.commits` = `git log --format='%h %s' <HEAD at start>..HEAD`.
+- Pre-flight records `git status --porcelain` paths into `ShipState.preexisting_changes` and adds an `ok` step
+  `workspace` listing them; non-empty → the prompt tells Claude not to revert them and to commit them only if its
+  fix depends on them (and say so in notes).
+- `ShipState.links`: `[{label: "Local", url: local_url}]` plus `{label: "Staging", url: staging_url}` when different
+  (deduped), set at `ready_to_push` and after a successful push.
+
+| POST | `/projects/{id}/ship/report/check` | `{section: "fixed"\|"not_fixed", index, checked}` | `ShipState` (persists, publishes `ship.updated`; 409 no report, 404 bad index, 422 bad section) |
+
+**Chat messages** (persisted to chat history, published as `chat.message`, `role: "assistant"`, `provider: "system"`,
+event `project_id` set): on `ready_to_push` / `checks_failed` a short summary (project, fixed count, not-fixed with
+blockers, links, "Review then click **Push**" or the failed checks); after a successful push
+"Pushed **<project>** to `<branch>`. Verify on <link>:" + `- [ ] title — how_to_verify` lines + "Not fixed:" with
+blockers.

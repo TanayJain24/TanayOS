@@ -344,8 +344,8 @@ def test_non_git_folder_runs_in_place_without_git_steps(ship_env, monkeypatch):
         r = c.post("/api/agents", json={"project_id": "plain", "prompt": "write notes"})
         assert r.status_code == 200, r.text
         st = wait_for(lambda: (s := c.get("/api/projects/plain/ship").json())["stage"]
-                      in ("ready_to_push", "failed", "checks_failed") and s)
-        assert st["stage"] == "ready_to_push", st
+                      in ("idle", "ready_to_push", "failed", "checks_failed") and s)
+        assert st["stage"] == "idle", st  # non-git: nothing to push
         steps = {s["name"]: s for s in st["steps"]}
         assert steps["branch"]["status"] == "skipped" and steps["pull"]["status"] == "skipped"
         assert steps["agent"]["status"] == "ok" and steps["commits"]["status"] == "skipped"

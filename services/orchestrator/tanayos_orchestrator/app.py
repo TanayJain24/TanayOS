@@ -5,7 +5,7 @@ import asyncio
 import logging
 import shutil
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -364,6 +364,20 @@ async def ship_promote(project_id: str, request: Request, body: ShipPromoteBody 
     cfg = _cfg_or_404(orch, project_id)
     st = await orch.ship.promote(cfg, confirm=bool(body and body.confirm),
                                  verified_staging=bool(body and body.verified_staging))
+    return st.model_dump(mode="json")
+
+
+class ReportCheckBody(BaseModel):
+    section: Literal["fixed", "not_fixed"]
+    index: int
+    checked: bool = True
+
+
+@app.post("/api/projects/{project_id}/ship/report/check")
+async def ship_report_check(project_id: str, body: ReportCheckBody, request: Request) -> dict[str, Any]:
+    """Tick/untick a report item while verifying (persisted; publishes ship.updated)."""
+    orch = O(request)
+    st = await orch.ship.check_report_item(_cfg_or_404(orch, project_id), body.section, body.index, body.checked)
     return st.model_dump(mode="json")
 
 

@@ -215,11 +215,11 @@ class OllamaProvider:
         """Structured output: Ollama constrains decoding to `schema` (format=<json schema>)."""
         return await self.classify_messages(self._messages(prompt, system), schema)
 
-    async def classify_messages(self, messages: list[dict], schema: dict) -> dict:
+    async def classify_messages(self, messages: list[dict], schema: dict, *, timeout: float | None = None) -> dict:
         res = await self.chat(
             messages,
             format=schema,
-            timeout=self.settings.router_timeout_s,
+            timeout=timeout or self.settings.router_timeout_s,
             temperature=0,
             num_predict=200,
         )

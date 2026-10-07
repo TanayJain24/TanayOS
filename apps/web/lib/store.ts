@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import type { Health } from "./api";
+import { asProgress } from "./progress";
 import type {
   Agent,
   AgentStatus,
@@ -62,6 +63,8 @@ interface State {
   upsertShip: (state: ShipState) => void;
   setShipConfig: (projectId: string, config: ShipConfig) => void;
   setDevServer: (projectId: string, status: DevServerStatus) => void;
+  /** Optimistically tick a ship report item (does not bump updated_at, so the server's answer still wins). */
+  setReportChecked: (projectId: string, section: "fixed" | "not_fixed", index: number, checked: boolean) => void;
 }
 
 function upsert<T extends { id: string }>(list: T[], item: Partial<T> & { id: string }, prepend = false): T[] {
@@ -100,6 +103,14 @@ export const useStore = create<State>((set) => ({
     }),
   setShipConfig: (projectId, config) => set((s) => ({ shipConfigs: { ...s.shipConfigs, [projectId]: config } })),
   setDevServer: (projectId, status) => set((s) => ({ devServers: { ...s.devServers, [projectId]: status } })),
+  setReportChecked: (projectId, section, index, checked) =>
+    set((s) => {
+      const ship = s.ships[projectId];
+      const items = ship?.report?.[section];
+      if (!ship?.report || !items?.[index]) return s;
+      const next = items.map((it, i) => (i === index ? { ...it, checked } : it));
+      return { ships: { ...s.ships, [projectId]: { ...ship, report: { ...ship.report, [section]: next } } } };
+    }),
 
   upsertProject: (p) => set((s) => ({ projects: upsert(s.projects, p) })),
   upsertAgent: (a) => set((s) => ({ agents: upsert(s.agents, a, true) })),
@@ -167,6 +178,16 @@ export function applyEvent(e: TanayEvent): { stale: ("projects" | "agents" | "ta
 
   if (e.type === "agent.output") {
     if (e.agent_id && typeof d.chunk === "string") s.appendOutput(e.agent_id, d.chunk, typeof d.seq === "number" ? d.seq : undefined);
+    return { stale };
+  }
+
+  if (e.type === "agent.progress") {
+    // High-frequency: patch the agent, keep it out of the activity feed.
+    const progress = asProgress(d);
+    if (e.agent_id && progress) {
+      if (s.agents.some((a) => a.id === e.agent_id)) s.upsertAgent({ id: e.agent_id, progress });
+      else stale.push("agents");
+    }
     return { stale };
   }
 

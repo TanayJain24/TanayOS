@@ -24,7 +24,9 @@ UsageSink = Callable[[UsageRecord], Awaitable[None]]
 HANDOFF_URL = "https://chatgpt.com/"
 
 _SYSTEM = (
-    "You are TanayOS, Tanay's local assistant. Answer directly and concisely in Markdown. "
+    "You are TanayOS, Tanay's local assistant. Answer directly and concisely in Markdown: "
+    "lead with the answer, keep it under ~150 words unless asked for more, and never narrate "
+    "your reasoning or plan (no 'We are going to...'). "
     "You cannot edit files or run commands; if a code change is needed, describe it and suggest "
     "asking TanayOS to start a coding agent."
 )
@@ -174,7 +176,8 @@ class ChainAnswerer:
         self, prompt: str, system: str, decision: RouterDecision, attempts: list[str]
     ) -> AnswerResult | None:
         try:
-            res = await self.local.chat(OllamaProvider._messages(prompt, system))
+            # Cap length: a local model on a laptop writes ~10-20 tokens/s, so long answers mean long waits.
+            res = await self.local.chat(OllamaProvider._messages(prompt, system), num_predict=self.settings.local_answer_max_tokens)
         except OllamaUnavailable:
             attempts.append(f"local {self.local.model}: Ollama not running")
             return None

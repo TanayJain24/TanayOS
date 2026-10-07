@@ -4,18 +4,27 @@ import Link from "next/link";
 import { ChevronRight, GitBranch } from "lucide-react";
 import type { Agent, Project } from "@/lib/types";
 import { duration, relTime } from "@/lib/format";
-import { isAgentActive } from "@/lib/store";
+import { isAgentActive, useStore } from "@/lib/store";
 import { useNow } from "@/lib/use-now";
+import { hasProgress } from "@/lib/progress";
 import { AgentStatusPill } from "@/components/common/status";
+import { AgentProgressView } from "./agent-progress";
 
 export function AgentRow({ agent: a, project, showProject = true }: { agent: Agent; project?: Project; showProject?: boolean }) {
   const now = useNow();
+  const storeColor = useStore((s) => s.projects.find((p) => p.id === a.project_id)?.color);
   const active = isAgentActive(a);
   const end = a.finished_at ? new Date(a.finished_at).getTime() : now;
-  return (
+  const showProgress = active && hasProgress(a.progress);
+  const color = project?.color ?? storeColor ?? "#7c9cff";
+  const row = (
     <Link
       href={`/agents/${a.id}`}
-      className="group flex items-center gap-4 rounded-lg border border-transparent px-3 py-2.5 transition-colors hover:border-white/[0.06] hover:bg-white/[0.03]"
+      className={
+        showProgress
+          ? "group flex items-center gap-4 rounded-lg px-3 pt-2.5 pb-1.5"
+          : "group flex items-center gap-4 rounded-lg border border-transparent px-3 py-2.5 transition-colors hover:border-white/[0.06] hover:bg-white/[0.03]"
+      }
     >
       <AgentStatusPill status={a.status} />
       <div className="min-w-0 flex-1">
@@ -42,5 +51,12 @@ export function AgentRow({ agent: a, project, showProject = true }: { agent: Age
       </div>
       <ChevronRight className="size-4 text-white/20 transition-transform group-hover:translate-x-0.5 group-hover:text-white/50" />
     </Link>
+  );
+  if (!showProgress) return row;
+  return (
+    <div className="rounded-lg border border-transparent transition-colors hover:border-white/[0.06] hover:bg-white/[0.03]">
+      {row}
+      <AgentProgressView progress={a.progress!} color={color} className="px-3 pb-2.5" />
+    </div>
   );
 }
