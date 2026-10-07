@@ -14,6 +14,19 @@ export interface GitStatus {
   last_commit: string | null;
 }
 
+/** Why a project wants the user's attention (Project.attention; orchestrator attention.py). */
+export type AttentionKind = "ready_to_push" | "task_done" | "checks_failed" | "needs_answer" | "needs_confirmation" | "agent_failed";
+
+export interface ProjectAttention {
+  kind: AttentionKind;
+  message: string;
+  created_at: string;
+  conversation_id: string | null; // where the question / suggestion lives
+  command: string | null; // needs_confirmation: the suggested_command ("/start pantheon fix X")
+  label: string | null; // needs_confirmation: button text
+  url: string | null; // task_done / ready_to_push: local_url
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -28,6 +41,7 @@ export interface Project {
   active_agents: number;
   active_tasks: number;
   git: GitStatus | null;
+  attention: ProjectAttention[]; // most urgent first; empty = nothing to do
 }
 
 export interface CommandConfig { command: string; port: number | null }
@@ -89,6 +103,7 @@ export interface ShipReport {
   not_fixed: ReportItem[];
   notes: string[]; // "No structured report: ..." when Claude didn't produce a valid block
   commits: string[]; // "abc1234 Fix countdown"
+  questions: string[]; // open questions for the user ([] when none)
 }
 
 export interface ShipLink {
@@ -113,6 +128,7 @@ export interface ShipState {
   branch: string | null; // ship.branch (required)
   current_branch: string | null; // actual `git rev-parse --abbrev-ref HEAD`
   ready_notice: boolean; // run finished with local_url: show "Task done — Open localhost"; clear via POST .../ship/ack
+  questions: string[]; // open questions from the last run; cleared by a chat reply to the project / attention clear / next run
   updated_at: string;
 }
 

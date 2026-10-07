@@ -55,6 +55,7 @@ def emit_plan():
 
 
 def final_text(default):
+    default = os.environ.get("FAKE_CLAUDE_FINAL", default)
     rep = os.environ.get("FAKE_CLAUDE_REPORT")
     if not rep:
         return default

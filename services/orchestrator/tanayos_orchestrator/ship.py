@@ -250,6 +250,9 @@ class ShipService:
         self._last_publish[pid] = time.monotonic()
         await self.orch.bus.publish(Event(type="ship.updated", project_id=pid, agent_id=st.agent_id,
                                           task_id=st.task_id, data=st.model_dump(mode="json")))
+        attention = getattr(self.orch, "attention", None)
+        if attention is not None:
+            await attention.refresh(pid)
 
     def _throttled_publish(self, pid: str) -> None:
         if time.monotonic() - self._last_publish.get(pid, 0) >= 1.0:
@@ -416,6 +419,7 @@ class ShipService:
         st.links = []
         st.local_url = None
         st.ready_notice = False
+        st.questions = []
         st.preexisting_changes = []
         p.head_before = None
         err = await self._preflight(cfg)
@@ -553,6 +557,7 @@ class ShipService:
         if outcome == "completed":
             self._end(step, "ok", (summary or "agent completed")[-2000:])
             st.report = await self._build_report(cfg, agent_id, summary)
+            st.questions = list(st.report.questions)
             await self._changed(pid)
             self._spawn(self._post_agent(cfg))
         else:
@@ -709,6 +714,14 @@ class ShipService:
         if st.report is not None:
             await self._chat(pid, rpt.ready_message(cfg, st))
         await self.drain(cfg)
+
+    async def clear_questions(self, cfg: ProjectConfig | str) -> ShipState:
+        """The user answered (a chat message routed to this project) or dismissed Claude's open questions."""
+        st = self.state(cfg)
+        if st.questions:
+            st.questions = []
+            await self._changed(st.project_id)
+        return st
 
     async def ack(self, cfg: ProjectConfig) -> ShipState:
         """The user saw/dismissed the "Task done — Open localhost" notice."""

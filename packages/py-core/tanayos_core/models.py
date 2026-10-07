@@ -127,6 +127,7 @@ class ShipReport(BaseModel):
     not_fixed: list[ReportItem] = []
     notes: list[str] = []  # anything else the user must know (migrations, env, pre-existing changes)
     commits: list[str] = []  # "abc1234 Fix countdown" filled by TanayOS from git, not by Claude
+    questions: list[str] = []  # open questions Claude needs the user to answer before it can continue
 
 
 class ShipState(BaseModel):
@@ -148,6 +149,9 @@ class ShipState(BaseModel):
     # True once a run finished (ready_to_push / idle) with a local_url: the UI shows "Task done — Open localhost".
     # Cleared by POST /api/projects/{id}/ship/ack or when the next run starts. TanayOS never opens the browser itself.
     ready_notice: bool = False
+    # Open questions from the last run (report.questions, else a trailing "…?" addressed to the user).
+    # Cleared when the user sends a chat message routed to this project, by POST .../attention/clear, or the next run.
+    questions: list[str] = []
     updated_at: datetime = Field(default_factory=now)
 
 
@@ -160,6 +164,27 @@ class GitStatus(BaseModel):
     ahead: int = 0
     behind: int = 0
     last_commit: str | None = None
+
+
+AttentionKind = Literal[
+    "ready_to_push",       # ship stage ready_to_push: review, then click Push
+    "task_done",           # ShipState.ready_notice: a run finished, localhost is up
+    "checks_failed",       # ship stage checks_failed
+    "needs_answer",        # the agent ended by asking the user something (ShipState.questions)
+    "needs_confirmation",  # latest assistant chat message for the project has an unclicked suggested_command
+    "agent_failed",        # ship stage failed
+]
+
+
+class ProjectAttention(BaseModel):
+    """Why a project wants the user's attention (derived on read; see AttentionService)."""
+    kind: AttentionKind
+    message: str  # one line, e.g. "Which table do you mean: drills or practice_runs?"
+    created_at: datetime = Field(default_factory=now)
+    conversation_id: str | None = None  # where the question / suggestion lives
+    command: str | None = None  # needs_confirmation: the suggested_command ("/start pantheon fix X")
+    label: str | None = None  # needs_confirmation: the button text
+    url: str | None = None  # task_done / ready_to_push: local_url
 
 
 class Project(BaseModel):
@@ -177,6 +202,7 @@ class Project(BaseModel):
     active_agents: int = 0
     active_tasks: int = 0
     git: GitStatus | None = None
+    attention: list[ProjectAttention] = []  # most urgent first; empty = nothing to do
 
 
 class Task(BaseModel):

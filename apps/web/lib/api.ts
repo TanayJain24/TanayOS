@@ -1,6 +1,7 @@
 import { API_URL } from "./config";
 import type {
   Agent,
+  AttentionKind,
   ChatMessage,
   ChatRequest,
   ClaudeUsageSnapshot,
@@ -104,6 +105,8 @@ export const api = {
   devServer: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server`),
   /** Clear the "Task done" notice. Returns the updated ShipState. */
   shipAck: (id: string) => request<ShipState>(`/projects/${pid(id)}/ship/ack`, { method: "POST" }),
+  clearAttention: (id: string, kind?: AttentionKind) =>
+    request<Project>(`/projects/${pid(id)}/attention/clear`, { method: "POST", body: json(kind ? { kind } : {}) }),
   /** `open: false` — the server never opens a browser; the UI opens the URL itself on a user click. */
   devServerStart: (id: string) =>
     request<DevServerStatus>(`/projects/${pid(id)}/dev-server/start`, { method: "POST", body: json({ open: false }), timeoutMs: 150000 }),

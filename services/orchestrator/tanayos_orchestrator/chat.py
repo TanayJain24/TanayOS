@@ -307,7 +307,26 @@ class ChatService:
                     data=m.model_dump(mode="json"),
                 )
             )
+        await self._update_attention(decision, reply)
         return reply
+
+    async def _update_attention(self, decision: RouterDecision | None, reply: ChatMessage) -> None:
+        """A message routed to a project answers Claude's open questions there; then re-push attention
+        (a new suggested_command glows "Confirm start", a clicked one stops glowing)."""
+        orch = self.orch
+        try:
+            answering = decision is not None and decision.project and decision.intent not in ("system_query", "usage_query")
+            pids = {decision.project} if answering else set()
+            launched = self._agent_project(reply.agent_id)
+            if launched:
+                pids.add(launched)
+            for pid in pids:
+                cfg = orch.project_config(pid)
+                if cfg is not None:
+                    await orch.ship.clear_questions(cfg)
+            await orch.attention.refresh()
+        except Exception as exc:
+            log.error("attention update failed: %r", exc)
 
     async def _dispatch(self, req: ChatRequest) -> tuple[ChatMessage, RouterDecision | None]:
         m = SLASH.match(req.message)

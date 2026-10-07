@@ -10,6 +10,7 @@ import {
   mockDropConversation,
   mockEcho,
   mockRunChecks,
+  mockClearQuestions,
   mockShipAck,
   mockShipPromote,
   mockShipPush,
@@ -20,7 +21,8 @@ import {
 } from "./live";
 import { MOCK_DIFF, mockId, mockReply } from "./mock";
 import { chatTitle, isAgentActive, useStore } from "./store";
-import type { Agent, ChatAttachment, ChatMessage, ShipState } from "./types";
+import { attentionKey } from "./attention";
+import type { Agent, AttentionKind, ChatAttachment, ChatMessage, ProjectAttention, ShipState } from "./types";
 
 const get = () => useStore.getState();
 const isLive = () => get().mode === "live";
@@ -131,6 +133,7 @@ export async function sendChat(message: string, attachments: ChatAttachment[] = 
       void refreshConversations(); // picks up the server's title / counts
       return reply;
     }
+    mockAnswerQuestions(message);
     await new Promise((r) => setTimeout(r, 450 + Math.random() * 500));
     const { reply, agent } = mockReply(message, get().projects, attachments.length > 0, Date.now());
     const mockMsg = { ...reply, conversation_id: conversationId };
@@ -388,4 +391,59 @@ export async function ackShip(id: string): Promise<void> {
   } catch {
     /* older server without /ship/ack: the local dismissal is enough */
   }
+}
+
+/* ------------------------------ attention (project rail) ------------------------------ */
+
+/** Mock: a message that names a project with open questions answers them (the server does this by routing). */
+function mockAnswerQuestions(message: string) {
+  const text = message.toLowerCase();
+  for (const p of get().projects) {
+    if (!get().ships[p.id]?.questions?.length) continue;
+    const words = [p.id, p.name, ...p.aliases].map((w) => w.toLowerCase());
+    const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (words.some((w) => new RegExp(`(^|[^a-z0-9])${esc(w)}($|[^a-z0-9])`).test(text))) mockClearQuestions(p.id);
+  }
+}
+
+/** Dismiss one kind (or all) of a project's attention: optimistic, then POST .../attention/clear. */
+export async function dismissAttention(projectId: string, items: ProjectAttention[], kind?: AttentionKind): Promise<void> {
+  const targets = items.filter((a) => !kind || a.kind === kind);
+  if (!targets.length) return;
+  const dismissed = { ...get().attentionDismissed };
+  for (const a of targets) dismissed[attentionKey(projectId, a)] = true;
+  get().set({ attentionDismissed: dismissed });
+  if (!isLive()) {
+    if (targets.some((a) => a.kind === "task_done")) void ackShip(projectId);
+    if (targets.some((a) => a.kind === "needs_answer")) mockClearQuestions(projectId);
+    return;
+  }
+  try {
+    const project = await api.clearAttention(projectId, kind);
+    if (project && typeof project === "object" && "id" in project) get().upsertProject(project);
+  } catch {
+    // older server without /attention/clear: the local dismissal stays; still ack a "Task done" notice
+    if (targets.some((a) => a.kind === "task_done")) void ackShip(projectId);
+  }
+}
+
+async function openConversationOf(item?: ProjectAttention | null) {
+  const conv = item?.conversation_id;
+  if (conv && conv !== get().activeConversation && (get().conversations.some((c) => c.id === conv) || !isLive())) {
+    await openConversation(conv);
+  }
+}
+
+/** "Answer": open the conversation that holds the question and pre-fill the composer with "@<project> ". */
+export async function answerProject(projectId: string, item?: ProjectAttention | null): Promise<void> {
+  await openConversationOf(item);
+  get().set({ composerDraft: { text: `@${projectId} `, nonce: Date.now() }, railOpen: false });
+}
+
+/** "Start": run the pending suggested command (same as clicking its button in the chat). */
+export async function confirmSuggested(item: ProjectAttention): Promise<void> {
+  if (!item.command) return;
+  await openConversationOf(item);
+  get().set({ railOpen: false });
+  await sendChat(item.command);
 }

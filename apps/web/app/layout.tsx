@@ -6,6 +6,7 @@ import "./globals.css";
 import { Providers } from "@/components/providers";
 import { TopBar } from "@/components/shell/top-bar";
 import { Sidebar } from "@/components/shell/sidebar";
+import { ProjectRail } from "@/components/shell/project-rail";
 
 export const metadata: Metadata = {
   title: "TanayOS",
@@ -28,6 +29,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <TopBar />
               <main className="flex flex-1 flex-col">{children}</main>
             </div>
+            <ProjectRail />
           </div>
         </Providers>
       </body>

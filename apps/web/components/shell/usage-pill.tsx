@@ -21,7 +21,7 @@ export function UsagePill() {
         className="group relative flex items-center gap-2 overflow-hidden rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors"
         style={{ borderColor: `${style.color}40`, background: `${style.color}0d` }}
       >
-        <span className="text-white/50">Claude 5h</span>
+        <span className="hidden text-white/50 sm:inline">Claude 5h</span>
         <span className="tabular-nums" style={{ color: style.color }}>
           {pct === null ? "—" : `${pct}%`}
         </span>

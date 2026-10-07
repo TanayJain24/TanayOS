@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUp, ImagePlus, X } from "lucide-react";
 import { toast } from "sonner";
@@ -36,6 +36,23 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
   const pending = useStore((s) => s.chatPending);
   const fileRef = useRef<HTMLInputElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+
+  // "Answer" on the project rail pre-fills "@<project> " (applied once per nonce, then focused + consumed)
+  const draft = useStore((s) => s.composerDraft);
+  const [seenDraft, setSeenDraft] = useState<number | null>(null);
+  if (draft && draft.nonce !== seenDraft) {
+    setSeenDraft(draft.nonce);
+    setText(draft.text);
+  }
+  useEffect(() => {
+    if (!draft) return;
+    const el = taRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+    useStore.getState().set({ composerDraft: null });
+  }, [draft]);
 
   const addFiles = async (files: FileList | File[]) => {
     const list = Array.from(files).filter((f) => f.type.startsWith("image/"));

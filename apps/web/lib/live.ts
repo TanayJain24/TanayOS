@@ -302,7 +302,7 @@ function goMock() {
   scripts.clear();
   scenarios.clear();
   for (const a of agents) {
-    if (isAgentActive(a)) {
+    if (isAgentActive(a) && !a.progress) {
       scenarios.set(a.id, mockScenarioFor(a.project_id, a.task));
       get().upsertAgent({ id: a.id, progress: emptyProgress() });
     }
@@ -357,6 +357,8 @@ function mockChatState(now: number) {
 }
 
 export const mockConversationMessages = (id: string) => [...(mockChats.get(id) ?? [])];
+/** Conversation a mock agent was started from (where its questions live). */
+export const mockAgentConversation = (agentId: string | null | undefined) => (agentId ? (agentConversation.get(agentId) ?? null) : null);
 export const mockStashConversation = (id: string, chat: ChatMessage[]) => void mockChats.set(id, [...chat]);
 export const mockDropConversation = (id: string) => void mockChats.delete(id);
 
@@ -494,7 +496,7 @@ function startSim() {
       s.pos++;
       emit({ type: "agent.output", project_id: a.project_id, agent_id: a.id, data: { chunk: line, seq: s.seq++ } });
       // agents started from chat finish after a while
-      if (a.id.startsWith("agt_") && !scenarios.has(a.id) && !a.id.match(/^agt_(pan|rac|tos|rov)01$/) && s.pos > 28) {
+      if (a.id.startsWith("agt_") && !scenarios.has(a.id) && !a.id.match(/^agt_(pan|rac|tos|rov)0\d$/) && s.pos > 28) {
         emit({ type: "agent.output", project_id: a.project_id, agent_id: a.id, data: { chunk: "\r\n\u001b[32m✓ Done.\u001b[0m Changes ready for review.\r\n", seq: s.seq++ } });
         emit({ type: "agent.completed", project_id: a.project_id, agent_id: a.id, data: { status: "COMPLETED", exit_code: 0 } });
       }
@@ -706,6 +708,14 @@ export function mockShipPromote(pid: string): Promise<void> {
       resolve();
     }),
   );
+}
+
+/** Mock: the user answered (or dismissed) Claude's open questions. */
+export function mockClearQuestions(pid: string) {
+  if (!get().ships[pid]?.questions?.length) return;
+  patchShip(pid, (s) => {
+    s.questions = [];
+  });
 }
 
 /** Mock POST /ship/ack. */

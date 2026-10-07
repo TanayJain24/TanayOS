@@ -177,8 +177,25 @@ body::before {
   animation: sheen 2.4s ease-in-out infinite;
 }
 
+/* project rail: a project that needs the user glows and pings softly */
+@keyframes attention-ping {
+  0% { transform: scale(1); opacity: 0.6; }
+  70%, 100% { transform: scale(1.38); opacity: 0; }
+}
+.animate-attention-ping {
+  animation: attention-ping 2.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+@keyframes attention-breathe {
+  0%, 100% { opacity: 0.6; transform: scale(0.97); }
+  50% { opacity: 1; transform: scale(1.05); }
+}
+.animate-attention-breathe {
+  animation: attention-breathe 2.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-orbit-spin, .animate-orbit-slow, .animate-dash-flow, .animate-soft-pulse, .animate-indeterminate, .animate-sheen {
+  .animate-orbit-spin, .animate-orbit-slow, .animate-dash-flow, .animate-soft-pulse, .animate-indeterminate, .animate-sheen,
+  .animate-attention-ping, .animate-attention-breathe {
     animation: none;
   }
 }

@@ -16,6 +16,19 @@ export interface GitStatus {
   last_commit: string | null;
 }
 
+/** Why a project wants the user's attention (Project.attention, derived by the orchestrator). */
+export type AttentionKind = "ready_to_push" | "task_done" | "checks_failed" | "needs_answer" | "needs_confirmation" | "agent_failed";
+
+export interface ProjectAttention {
+  kind: AttentionKind;
+  message: string;
+  created_at: string;
+  conversation_id?: string | null; // where the question / suggestion lives
+  command?: string | null; // needs_confirmation: the suggested_command ("/start pantheon fix X")
+  label?: string | null; // needs_confirmation: button text
+  url?: string | null; // task_done / ready_to_push: local_url
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -30,6 +43,8 @@ export interface Project {
   active_agents: number;
   active_tasks: number;
   git: GitStatus | null;
+  /** Most urgent first; empty = nothing to do. Optional for older servers. */
+  attention?: ProjectAttention[];
 }
 
 export interface CommandConfig { command: string; port: number | null }
@@ -87,6 +102,7 @@ export interface ShipReport {
   not_fixed: ReportItem[];
   notes: string[];
   commits: string[]; // "abc1234 Fix countdown"
+  questions?: string[]; // open questions Claude needs answered
 }
 
 export interface ShipLink { label: string; url: string }
@@ -113,6 +129,8 @@ export interface ShipState {
   preexisting_changes?: string[];
   /** True when an agent run finished and the result is ready to look at (local_url set). Cleared by POST /ship/ack. */
   ready_notice?: boolean;
+  /** Open questions from the last run; cleared when the user replies to the project (or dismisses). */
+  questions?: string[];
   /** Optional (UI asks the backend for these so dialogs can show the exact commands). */
   push_command?: string | null;
   promote_command?: string | null;

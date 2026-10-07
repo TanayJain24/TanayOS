@@ -57,6 +57,14 @@ interface State {
   sidebarCollapsed: boolean;
   /** Narrow screens: sidebar slide-over open. */
   sidebarOpen: boolean;
+  /** Desktop: right project rail collapsed to small circles. */
+  railCollapsed: boolean;
+  /** Narrow screens: project rail slide-over open. */
+  railOpen: boolean;
+  /** Attention items the user dismissed locally (attentionKey → true); the server forgets them on its own. */
+  attentionDismissed: Record<string, true>;
+  /** Text to put in the chat composer (e.g. "@pantheon " from the rail's Answer); nonce re-triggers the same text. */
+  composerDraft: { text: string; nonce: number } | null;
   outputs: Record<string, OutputBuffer>;
   /** ShipState keyed by project_id */
   ships: Record<string, ShipState>;
@@ -133,6 +141,10 @@ export const useStore = create<State>((set) => ({
   unread: {},
   sidebarCollapsed: false,
   sidebarOpen: false,
+  railCollapsed: false,
+  railOpen: false,
+  attentionDismissed: {},
+  composerDraft: null,
   outputs: {},
   ships: {},
   shipConfigs: {},
@@ -253,7 +265,8 @@ export function applyEvent(e: TanayEvent): { stale: ("projects" | "agents" | "ta
     return { stale };
   }
 
-  s.pushEvent(e);
+  // Live attention pushes are derived state, not activity.
+  if (!(e.type === "project.updated" && d.reason === "attention")) s.pushEvent(e);
 
   switch (e.type) {
     case "agent.status":

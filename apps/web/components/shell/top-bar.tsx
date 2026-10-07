@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Menu, Rocket } from "lucide-react";
+import { Menu, Orbit, Rocket } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useStore, isAgentActive } from "@/lib/store";
 import { progressPercent } from "@/lib/progress";
@@ -12,6 +12,28 @@ import { UsagePill } from "./usage-pill";
 import { ConnectionBadge } from "./connection-badge";
 import { TaskDonePill } from "./task-done";
 import { Logo } from "./logo";
+import { useAttentionCount } from "./project-rail";
+
+/** Narrow screens: open the project rail (a slide-over from the right); a dot when a project needs you. */
+function RailToggle() {
+  const set = useStore((s) => s.set);
+  const waiting = useAttentionCount();
+  return (
+    <button
+      type="button"
+      aria-label={waiting ? `Projects (${waiting} need you)` : "Projects"}
+      onClick={() => set({ railOpen: true })}
+      className="relative flex size-8 shrink-0 items-center justify-center rounded-lg text-white/55 transition-colors hover:bg-white/[0.06] hover:text-white md:hidden"
+    >
+      <Orbit className="size-4" />
+      {waiting > 0 && (
+        <span className="absolute top-1 right-1 flex size-3.5 items-center justify-center rounded-full bg-[#facc15] font-mono text-[8.5px] font-semibold text-black shadow-[0_0_8px_#facc15]">
+          {waiting}
+        </span>
+      )}
+    </button>
+  );
+}
 
 function ReadyToPushPill() {
   const ships = useStore((s) => s.ships);
@@ -102,7 +124,7 @@ export function TopBar() {
           <Logo />
         </Link>
 
-        <div className="flex min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] sm:gap-3">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap [scrollbar-width:none] sm:gap-3">
           <RunningAgentsPill />
           <TaskDonePill />
           <ReadyToPushPill />
@@ -112,6 +134,7 @@ export function TopBar() {
           <ConnectionBadge />
           <UsagePill />
         </div>
+        <RailToggle />
       </div>
     </header>
   );

@@ -381,6 +381,31 @@ async def ship_ack(project_id: str, request: Request) -> dict[str, Any]:
     return (await orch.ship.ack(_cfg_or_404(orch, project_id))).model_dump(mode="json")
 
 
+class AttentionClearBody(BaseModel):
+    kind: Literal["ready_to_push", "task_done", "checks_failed", "needs_answer", "needs_confirmation",
+                  "agent_failed"] | None = None
+
+
+@app.get("/api/projects/{project_id}/attention")
+async def project_attention(project_id: str, request: Request) -> list[dict[str, Any]]:
+    orch = O(request)
+    return [a.model_dump(mode="json") for a in orch.attention.for_project(_cfg_or_404(orch, project_id))]
+
+
+@app.post("/api/projects/{project_id}/attention/clear")
+async def project_attention_clear(project_id: str, request: Request,
+                                  body: AttentionClearBody | None = None) -> dict[str, Any]:
+    """Dismiss one attention kind (or all): task_done acks the ship notice, needs_answer clears the questions,
+    others stay hidden until the run/stage or suggestion changes. Returns the Project (with `attention`)."""
+    orch = O(request)
+    cfg = _cfg_or_404(orch, project_id)
+    await orch.attention.clear(cfg, body.kind if body else None)
+    project = await orch.get_project(project_id)
+    if project is None:
+        raise HTTPException(404, f"project {project_id!r} not found")
+    return project.model_dump(mode="json")
+
+
 @app.post("/api/projects/{project_id}/ship/report/check")
 async def ship_report_check(project_id: str, body: ReportCheckBody, request: Request) -> dict[str, Any]:
     """Tick/untick a report item while verifying (persisted; publishes ship.updated)."""

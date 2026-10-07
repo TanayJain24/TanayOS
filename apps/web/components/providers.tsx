@@ -16,8 +16,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <Toaster
         theme="dark"
         position="bottom-right"
-        // sits above the pinned chat composer
-        offset={{ bottom: 120, right: 20 }}
+        // sits above the pinned chat composer, left of the project rail
+        offset={{ bottom: 120, right: 168 }}
         mobileOffset={{ bottom: 112, left: 12, right: 12 }}
         toastOptions={{
           classNames: {

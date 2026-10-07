@@ -19,10 +19,11 @@ Use subagents (the Agent/Task tool) for independent investigations or fixes when
 Finish your final message with a fenced code block tagged ship-report containing JSON:
 ```ship-report
 {"summary": "...", "fixed": [{"title": "...", "detail": "...", "files": ["..."], "how_to_verify": "..."}], \
-"not_fixed": [{"title": "...", "detail": "...", "blocker": "..."}], "notes": ["..."]}
+"not_fixed": [{"title": "...", "detail": "...", "blocker": "..."}], "notes": ["..."], "questions": ["..."]}
 ```
 how_to_verify = concrete steps on the running site. List every bug you were asked about or found in either \
-fixed or not_fixed."""
+fixed or not_fixed. questions = anything you need the user to answer or decide before you can continue \
+(e.g. "Which table do you mean: drills or practice_runs?"); use [] when there is nothing to ask."""
 
 
 def preexisting_note(files: list[str], limit: int = 40) -> str:
@@ -119,7 +120,7 @@ def parse_ship_report(text: str | None) -> ShipReport:
     data = _load_json(blocks[-1]) if blocks else None
     if not isinstance(data, dict):
         plain = _BLOCK.sub("", text).strip()
-        return ShipReport(summary=plain[:400], notes=[NO_REPORT_NOTE])
+        return ShipReport(summary=plain[:400], notes=[NO_REPORT_NOTE], questions=trailing_questions(text))
     notes = data.get("notes")
     if isinstance(notes, str):
         notes = [notes]
@@ -128,7 +129,41 @@ def parse_ship_report(text: str | None) -> ShipReport:
         fixed=_items(data.get("fixed")),
         not_fixed=_items(data.get("not_fixed") or data.get("notFixed") or data.get("unfixed")),
         notes=[_s(n, 1000) for n in (notes or []) if _s(n)][:30] if isinstance(notes, list) else [],
+        # an explicit "questions" key wins (even []); without one, fall back to the prose around the block
+        questions=_questions(data.get("questions")) if "questions" in data else trailing_questions(text),
     )
+
+
+# ------------------------------------------------------------------ open questions
+_FENCE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+_SENTENCE = re.compile(r"[^.!?\n]*\?")
+# "addressed to the user": second person / asking for a decision, not a rhetorical "why did this fail?"
+_TO_USER = re.compile(r"\b(you|your|should i|shall i|do i|can i|would you|want me|which|prefer|okay|ok to|confirm)\b",
+                      re.IGNORECASE)
+
+
+def trailing_questions(text: str | None, limit: int = 3) -> list[str]:
+    """Heuristic for runs without a structured report: questions in the final paragraph addressed to the user
+    ("Which one do you mean …?", "Should I also migrate …?"). Code blocks are ignored."""
+    plain = _FENCE.sub("", _BLOCK.sub("", text or "")).strip()
+    paras = [p.strip() for p in re.split(r"\n\s*\n", plain) if p.strip()]
+    if not paras:
+        return []
+    last = paras[-1]
+    out: list[str] = []
+    for m in _SENTENCE.finditer(last):
+        q = " ".join(m.group(0).split()).lstrip("-*•> ").strip()
+        if len(q) > 3 and _TO_USER.search(q) and q not in out:
+            out.append(q[:300])
+    return out[:limit]
+
+
+def _questions(v: Any) -> list[str]:
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, list):
+        return []
+    return [_s(q, 300) for q in v if _s(q)][:10]
 
 
 # ------------------------------------------------------------------ links + chat summaries
@@ -166,6 +201,10 @@ def ready_message(cfg: ProjectConfig, st: ShipState, failed_checks: list[str] | 
             lines.append(f"- {_one_line(i.title, 120)}" + (f" — {_one_line(i.blocker, 160)}" if i.blocker else ""))
     if st.links:
         lines.append("\n" + " · ".join(f"[{x['label']}]({x['url']})" for x in st.links))
+    if r.questions:
+        lines.append(f"\n**Claude needs your answer** (reply with `@{cfg.id} …`):")
+        for q in r.questions[:5]:
+            lines.append(f"- {_one_line(q, 240)}")
     if failed_checks:
         lines.append(f"\nChecks failed ({', '.join(f'`{c}`' for c in failed_checks)}). Fix them or re-run checks "
                      "before pushing.")
@@ -194,4 +233,4 @@ def pushed_message(cfg: ProjectConfig, st: ShipState, branch: str | None) -> str
 
 
 __all__ = ["REPORT_INSTRUCTIONS", "NO_REPORT_NOTE", "workspace_note", "preexisting_note", "parse_porcelain",
-           "parse_ship_report", "build_links", "ready_message", "pushed_message"]
+           "parse_ship_report", "trailing_questions", "build_links", "ready_message", "pushed_message"]

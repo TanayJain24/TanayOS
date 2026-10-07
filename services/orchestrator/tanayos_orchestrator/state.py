@@ -63,6 +63,9 @@ class Orchestrator:
 
         self.devservers = DevServerManager(settings.data_dir)
         self.ship = ShipService(self, self.devservers)
+        from .attention import AttentionService
+
+        self.attention = AttentionService(self)
         self._unsubscribe_ship = None
 
     # ------------------------------------------------------------------ lifecycle
@@ -234,15 +237,21 @@ class Orchestrator:
             if a.project_id:
                 active_by_project[a.project_id] = active_by_project.get(a.project_id, 0) + 1
         gits = await self.git.get_many([r["path"] for r in rows])
+        cfgs = [ProjectConfig.model_validate_json(r["config"]) for r in rows]
+        try:
+            attention = self.attention.compute_all(cfgs)
+        except Exception as exc:
+            log.error("attention failed: %r", exc)
+            attention = {}
         out = []
-        for r in rows:
-            cfg = ProjectConfig.model_validate_json(r["config"])
+        for r, cfg in zip(rows, cfgs):
             out.append(
                 Project(
                     id=cfg.id, name=cfg.name, path=cfg.path, status=r["status"], description=r["description"],
                     aliases=cfg.aliases, skills=cfg.skills, color=cfg.color, staging_url=cfg.staging_url,
                     last_activity=r["last_activity"], active_agents=active_by_project.get(cfg.id, 0),
                     active_tasks=open_tasks.get(cfg.id, 0), git=gits.get(r["path"]),
+                    attention=attention.get(cfg.id, []),
                 )
             )
         return out
@@ -388,6 +397,8 @@ class Orchestrator:
     async def on_event(self, e: Event) -> None:
         if e.type == "agent.progress":
             return  # high-volume + derived: the live Agent.progress (and agent state.json) hold the latest
+        if e.type == "project.updated" and e.data.get("reason") == "attention":
+            return  # derived live push, not activity
         self.db.save_event(e)
         if e.project_id and e.type not in ("usage.claude",):
             self.db.touch_project(e.project_id, e.ts)

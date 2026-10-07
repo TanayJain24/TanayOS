@@ -39,9 +39,9 @@ export function mockProjects(now: number): Project[] {
       skills: ["pantheon", "git"],
       color: "#7c9cff",
       staging_url: "http://localhost:3000",
-      last_activity: iso(now - 40_000),
-      active_agents: 1,
-      active_tasks: 3,
+      last_activity: iso(now - 6 * MIN),
+      active_agents: 0,
+      active_tasks: 2,
       git: { is_repo: true, branch: "staging", changed_files: 7, ahead: 2, behind: 0, last_commit: "Add drill timer component" },
     },
     {
@@ -55,8 +55,8 @@ export function mockProjects(now: number): Project[] {
       color: "#ff8a5c",
       staging_url: null,
       last_activity: iso(now - 3 * MIN),
-      active_agents: 1,
-      active_tasks: 2,
+      active_agents: 0,
+      active_tasks: 1,
       git: { is_repo: true, branch: "main", changed_files: 3, ahead: 0, behind: 1, last_commit: "Normalize sensor rays" },
     },
     {
@@ -99,9 +99,9 @@ export function mockProjects(now: number): Project[] {
       skills: ["git"],
       color: "#c9c9d6",
       staging_url: "http://127.0.0.1:4100",
-      last_activity: iso(now - 9 * MIN),
-      active_agents: 0,
-      active_tasks: 2,
+      last_activity: iso(now - 20_000),
+      active_agents: 1,
+      active_tasks: 3,
       git: { is_repo: true, branch: "main", changed_files: 18, ahead: 0, behind: 0, last_commit: "Scaffold orchestrator" },
     },
   ];
@@ -117,14 +117,14 @@ export function mockAgents(now: number): Agent[] {
       model: "claude-opus",
       process_id: 48211,
       working_directory: "~/code/Pantheon",
-      status: "RUNNING",
+      status: "COMPLETED",
       task: PANTHEON_TASK,
-      started_at: iso(now - 2_000),
-      finished_at: null,
+      started_at: iso(now - 24 * MIN),
+      finished_at: iso(now - 6 * MIN),
       git_branch: "staging",
       worktree_path: null,
-      exit_code: null,
-      summary: null,
+      exit_code: 0,
+      summary: "Fixed 9 of 12 Supabase bugs on staging; one question about the streak table before I touch it.",
     },
     {
       id: "agt_rac01",
@@ -134,14 +134,46 @@ export function mockAgents(now: number): Agent[] {
       model: "claude-sonnet",
       process_id: 48302,
       working_directory: "~/code/EvoRacingSim",
-      status: "RUNNING",
+      status: "COMPLETED",
       task: RACING_TASK,
-      started_at: iso(now - 1_000),
+      started_at: iso(now - 31 * MIN),
+      finished_at: iso(now - 3 * MIN),
+      git_branch: "main",
+      worktree_path: null,
+      exit_code: 0,
+      summary: "The 3D race against the AI works again — countdown starts the race, the AI car drives, and the race ends after the last lap.",
+    },
+    {
+      id: "agt_tos02",
+      type: "claude_code",
+      project_id: "tanayos",
+      task_id: "tsk_tos4",
+      model: "claude-opus",
+      process_id: 48544,
+      working_directory: "~/code/TanayOS",
+      status: "RUNNING",
+      task: "Add a right-hand project rail with attention glow",
+      started_at: iso(now - 4 * MIN),
       finished_at: null,
       git_branch: "main",
       worktree_path: null,
       exit_code: null,
       summary: null,
+      progress: {
+        todos: [
+          { content: "Derive attention per project", status: "completed" },
+          { content: "Push attention live over the WebSocket", status: "completed" },
+          { content: "Build the rail with big project circles", status: "in_progress" },
+          { content: "Glow + pop animations (reduced-motion safe)", status: "pending" },
+          { content: "Tests, lint, typecheck", status: "pending" },
+        ],
+        done: 2,
+        total: 5,
+        percent: 40,
+        current: "Build the rail with big project circles",
+        subagents: [{ id: "toolu_tos02_0", description: "Explore the existing orbit node visuals", status: "completed", started_at: iso(now - 3 * MIN), finished_at: iso(now - 2 * MIN) }],
+        tool_calls: 23,
+      },
     },
     {
       id: "agt_tos01",
@@ -202,16 +234,17 @@ export function mockTasks(now: number): Task[] {
     related_files: [],
   });
   return [
-    t("tsk_pan1", "pantheon", "Fix Supabase-reported bugs", "IN_PROGRESS", 1, "agt_pan01", 1),
+    t("tsk_pan1", "pantheon", "Fix Supabase-reported bugs", "DONE", 24, "agt_pan01", 1),
     t("tsk_pan2", "pantheon", "Fix lesson card overflow on mobile", "TODO", 300),
     t("tsk_pan3", "pantheon", "Permissions for practice submissions", "WAITING", 900),
-    t("tsk_rac1", "racing-ai", "Fix 3D race against the AI", "IN_PROGRESS", 1, "agt_rac01", 1),
+    t("tsk_rac1", "racing-ai", "Fix 3D race against the AI", "DONE", 31, "agt_rac01", 1),
     t("tsk_rac2", "racing-ai", "Export best genome to JSON", "TODO", 1400),
     t("tsk_gen1", "racing-generations", "Reward curve smoothing", "TODO", 2000, null, 3),
     t("tsk_rov1", "rov", "OpenCV arm64 build", "BLOCKED", 160, "agt_rov01", 1),
     t("tsk_tos1", "tanayos", "Claude usage scanner", "DONE", 72, "agt_tos01"),
     t("tsk_tos2", "tanayos", "Files page (Phase 7)", "TODO", 600, null, 3),
     t("tsk_tos3", "tanayos", "Wire WebSocket reconnect", "IN_PROGRESS", 30),
+    t("tsk_tos4", "tanayos", "Project rail with attention glow", "IN_PROGRESS", 4, "agt_tos02", 1),
     t("tsk_rov2", "rov", "Calibrate stereo cameras", "FAILED", 3000),
   ];
 }
@@ -272,10 +305,11 @@ export function mockActivity(now: number): TanayEvent[] {
     data,
   });
   return [
-    e("agent.started", 2, "pantheon", { task: PANTHEON_TASK }, "agt_pan01"),
+    e("agent.started", 4 * 60, "tanayos", { task: "Add a right-hand project rail with attention glow" }, "agt_tos02"),
+    e("agent.completed", 6 * 60, "pantheon", { summary: "Fixed 9 of 12 Supabase bugs; one question" }, "agt_pan01"),
     e("model.request", 70, null, { provider: "ollama", model: "qwen3:8b", kind: "route" }),
-    e("agent.started", 1, "racing-ai", { task: RACING_TASK }, "agt_rac01"),
-    e("task.started", 1, "racing-ai", { title: "Fix 3D race against the AI" }),
+    e("agent.completed", 3 * 60, "racing-ai", { summary: "3D race vs AI fixed" }, "agt_rac01"),
+    e("task.completed", 3 * 60, "racing-ai", { title: "Fix 3D race against the AI" }),
     e("usage.warning", 900, null, { level: "warn", window: "5h", percent: 61, message: "Claude 5h usage crossed 60% (estimate)" }),
     e("agent.completed", 52 * 60, "tanayos", { summary: "Usage scanner added" }, "agt_tos01"),
     e("git.commit", 53 * 60, "tanayos", { message: "Add Claude usage scanner" }),
@@ -303,7 +337,7 @@ export function mockChat(now: number): ChatMessage[] {
       conversation_id: "default",
       role: "assistant",
       content:
-        "2 agents running — Pantheon (Supabase bug sweep) and Racing AI (3D race vs AI). Purdue ROV is BLOCKED on the OpenCV arm64 build. Claude 5h usage ≈ 64% (estimate).",
+        "1 agent running — TanayOS (project rail, 40%). Racing AI is ready to push, Pantheon is waiting on your answer about the streak table. Purdue ROV is BLOCKED on the OpenCV arm64 build. Claude 5h usage ≈ 64% (estimate).",
       created_at: iso(now - 20 * MIN + 1500),
       route: route("system_query", null, "system"),
       provider: "system",
@@ -346,6 +380,14 @@ export function mockConversations(
         agent_id: "agt_pan01",
         route: route("coding_task", "pantheon", "claude_code"),
       }),
+      msg(
+        "c_pantheon",
+        "msg_p3",
+        "assistant",
+        `**Pantheon**: Claude finished. 9 fixed, 3 not fixed.\n\n**Claude needs your answer** (reply with \`@pantheon …\`):\n- ${PANTHEON_QUESTION}`,
+        6 * MIN,
+        { provider: "system", route: route("coding_task", "pantheon", "claude_code") },
+      ),
     ],
     c_rov: [
       msg("c_rov", "msg_v1", "user", "why does the opencv build fail on the rov pi?", 4 * DAY),
@@ -375,7 +417,7 @@ export function mockConversations(
       conv("c_gens", "Reward function ideas"),
     ],
     messages,
-    agentConversations: { agt_rac01: "c_racing", agt_pan01: "c_pantheon" },
+    agentConversations: { agt_rac01: "c_racing", agt_pan01: "c_pantheon", agt_tos02: "c_status" },
   };
 }
 
@@ -613,6 +655,10 @@ export function mockShipSteps(config: ShipConfig, now: number, agentStatus: Ship
   ];
 }
 
+export const PANTHEON_QUESTION = "Which table should the streak counter read from: practice_runs or practice_log? Both have a completed_at.";
+
+const allOk = (steps: ShipStep[], now: number) => steps.map((x) => ({ ...x, status: "ok" as const, started_at: x.started_at ?? iso(now), finished_at: iso(now) }));
+
 export function mockShipStates(now: number): Record<string, ShipState> {
   const configs = mockShipConfigs();
   const idle = (project_id: string): ShipState => ({
@@ -631,24 +677,41 @@ export function mockShipStates(now: number): Record<string, ShipState> {
     updated_at: iso(now),
   });
   return {
+    // finished, but Claude stopped to ask something before touching the streak table → "Needs your answer"
     pantheon: {
       ...idle("pantheon"),
-      stage: "agent_running",
+      stage: "idle",
       agent_id: "agt_pan01",
       task_id: "tsk_pan1",
-      steps: mockShipSteps(configs.pantheon, now - 2_000),
-      commits_ahead: 2,
-      queue: ["Fix lesson card overflow on mobile"],
+      steps: allOk(mockShipSteps(configs.pantheon, now - 24 * MIN), now - 6 * MIN).filter((x) => x.name !== "dev server" && x.name !== "push" && x.name !== "promote"),
+      report: { ...pantheonScenario(PANTHEON_TASK).report, questions: [PANTHEON_QUESTION] },
+      questions: [PANTHEON_QUESTION],
+      updated_at: iso(now - 6 * MIN),
     },
+    // checks passed, localhost is up, two commits waiting → "Ready to push" + "Task done"
     "racing-ai": {
       ...idle("racing-ai"),
-      stage: "agent_running",
+      stage: "ready_to_push",
       agent_id: "agt_rac01",
       task_id: "tsk_rac1",
-      steps: mockShipSteps(configs["racing-ai"], now - 1_000),
+      steps: allOk(mockShipSteps(configs["racing-ai"], now - 31 * MIN), now - 3 * MIN).map((x) => (x.name === "push" ? shipStep("push") : x)),
+      local_url: "http://localhost:8000",
+      commits_ahead: 2,
+      can_push: true,
+      report: racingScenario().report,
+      links: [{ label: "Local", url: "http://localhost:8000" }],
+      ready_notice: true,
+      updated_at: iso(now - 3 * MIN),
     },
     "racing-generations": idle("racing-generations"),
-    tanayos: idle("tanayos"),
+    // an agent at 40% (see mockAgents → agt_tos02)
+    tanayos: {
+      ...idle("tanayos"),
+      stage: "agent_running",
+      agent_id: "agt_tos02",
+      task_id: "tsk_tos4",
+      steps: mockShipSteps(configs.tanayos, now - 4 * MIN),
+    },
     rov: idle("rov"),
   };
 }

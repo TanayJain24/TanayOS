@@ -135,6 +135,8 @@ REST:
 | POST | `/projects/{id}/ship/push` | `{confirm: true}` | `ShipState` (400 without confirm) |
 | POST | `/projects/{id}/ship/promote` | `{confirm: true, verified_staging: true}` | `ShipState` |
 | POST | `/projects/{id}/ship/ack` | | clears `ready_notice` → `ShipState` |
+| GET | `/projects/{id}/attention` | | `ProjectAttention[]` |
+| POST | `/projects/{id}/attention/clear` | `{kind?}` | `Project` (see "Project attention") |
 | POST | `/projects/{id}/dev-server/start` / `stop` | start: `{open?: bool}` (default false; true opens the browser when ready) | `{running, url, pid}` |
 | GET | `/projects/{id}/dev-server` | | `{running, url, pid, managed: bool}` |
 
@@ -154,6 +156,27 @@ Implementation notes (orchestrator `ship.py` / `devserver.py`):
 - Dev server: `{running, url, pid, managed, listening, log}`; `stop` only kills servers TanayOS started; on orchestrator
   shutdown managed servers stop, user-started ones are left alone. `TANAYOS_NO_OPEN=1` disables `open`.
 - Hello WS payload gains `ship: {project_id: ShipState}`.
+
+## Project attention (orchestrator `attention.py`)
+
+`Project.attention: ProjectAttention[]` (most urgent first) = why a project wants the user. Derived on every read
+(`GET /projects`, WS hello) — `{kind, message, created_at, conversation_id?, command?, label?, url?}`:
+- `needs_answer`: `ShipState.questions` non-empty. Filled from `ShipReport.questions` (the ship-report block now has
+  `"questions": [..]`); an explicit key wins, otherwise a heuristic takes "…?" sentences addressed to the user from the
+  final paragraph of Claude's result. Cleared by the next run, by a chat message routed to that project (not status /
+  usage questions), or by `attention/clear`. The ready chat summary lists them under "Claude needs your answer".
+- `needs_confirmation`: an assistant message (last 48 h, 30 newest conversations) with a `suggested_command` and no
+  user message after it in its conversation; project from `/start <project>` or `route.project`. `command`/`label`/
+  `conversation_id` let the UI run it.
+- `checks_failed` / `agent_failed`: ship stage `checks_failed` / `failed`. `ready_to_push`: stage `ready_to_push`.
+  `task_done`: `ShipState.ready_notice` (`url` = local_url).
+Order: needs_answer, needs_confirmation, checks_failed, agent_failed, ready_to_push, task_done.
+`POST .../attention/clear {kind?}` (no kind = all): `task_done` acks the ship notice, `needs_answer` clears the
+questions, the others are hidden until the run/stage (or the suggestion) changes (persisted in `data/attention.json`).
+Live: whenever a project's attention changes (after `ship.updated`, after each chat reply, after a clear) the server
+publishes `project.updated` with `data = {project: Project, reason: "attention"}` (not stored as activity).
+The web UI shows it on the right-hand project rail; with no `attention` field (older server / mock) it derives the same
+items from `ShipState` + the open conversation.
 
 ## Progress & reports
 
