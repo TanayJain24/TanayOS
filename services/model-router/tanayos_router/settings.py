@@ -60,6 +60,8 @@ class Settings:
     answer_timeout_s: float = 120.0
     allow_cloud_fallback: bool = True  # local-intent questions may go to Gemini if Ollama is down
     max_context_chars: int = 6000  # cap project/skill context to keep local prompts short
+    # earlier chat turns given to the LLM router (after the cached prefix); ~+0.2s typical. 0 disables.
+    router_history_messages: int = 6
 
     @property
     def state_file(self) -> Path:
@@ -83,6 +85,7 @@ class Settings:
             router_timeout_s=_float("ROUTER_LLM_TIMEOUT", cls.router_timeout_s),
             answer_timeout_s=_float("ANSWER_TIMEOUT", cls.answer_timeout_s),
             allow_cloud_fallback=_bool("ALLOW_CLOUD_FALLBACK", cls.allow_cloud_fallback),
+            router_history_messages=max(0, _int("ROUTER_HISTORY_MESSAGES", cls.router_history_messages)),
         )
         for k, v in overrides.items():
             if hasattr(s, k) and v is not None:

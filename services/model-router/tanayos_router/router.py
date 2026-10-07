@@ -5,16 +5,19 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, get_args
 
 from tanayos_core.models import Intent, ProjectConfig, RouterDecision, UsageRecord
 
 from .ollama import OllamaError, OllamaProvider
-from .rules import CONFIDENT, apply_rules, best_project, make_decision
+from .rules import CONFIDENT, apply_rules, best_project, enforce_change_requests, make_decision
 from .settings import Settings, coerce_settings
 
 UsageSink = Callable[[UsageRecord], Awaitable[None]]
+History = Sequence[tuple[str, str]]  # [(role, text)] oldest first; role is "user" | "assistant"
+HISTORY_NOTE = "Earlier conversation (resolve references like 'that', 'it', 'yes' using it):"
+HISTORY_CHARS = 200
 INTENTS: list[str] = list(get_args(Intent))
 _STATEY = re.compile(r"\b(my|the|active|running)\s+(agents?|tasks?)\b|\b(agents?|tasks?)\b.*\b(running|blocked|active|doing|status)\b", re.I)
 
@@ -78,16 +81,19 @@ class HybridRouter:
         self.last_llm_latency_ms: int | None = None
 
     async def route(
-        self, message: str, projects: list[ProjectConfig], *, has_image: bool = False
+        self, message: str, projects: list[ProjectConfig], *, has_image: bool = False,
+        history: History | None = None,
     ) -> RouterDecision:
+        """`history`: earlier turns of this conversation, oldest first (only used by the LLM step)."""
         rules = apply_rules(message, projects, has_image=has_image)
         if rules.confidence >= CONFIDENT:
             return rules
 
-        llm = await self._ask_llm(message, projects, has_image=has_image)
+        llm = await self._ask_llm(message, projects, has_image=has_image, history=history)
         if llm is not None:
-            return llm
-        return self._fallback(message, projects, rules, has_image=has_image)
+            return llm if has_image else enforce_change_requests(llm, message, projects)
+        fb = self._fallback(message, projects, rules, has_image=has_image)
+        return fb if has_image else enforce_change_requests(fb, message, projects)
 
     async def warm(self, projects: list[ProjectConfig]) -> None:
         """Load the model and prime Ollama's prompt cache with the (fixed) system prompt + examples,
@@ -98,21 +104,44 @@ class HybridRouter:
         except Exception as exc:
             print(f"[model-router] warm-up skipped: {exc!r}")
 
-    def _messages(self, message: str, projects: list[ProjectConfig]) -> list[dict[str, Any]]:
+    def _messages(
+        self, message: str, projects: list[ProjectConfig], history: History | None = None
+    ) -> list[dict[str, Any]]:
+        # Fixed prefix first (system + few-shot) so Ollama's prompt cache covers it; history goes after.
         msgs: list[dict[str, Any]] = [
             {"role": "system", "content": _SYSTEM.format(projects=_project_lines(projects))}
         ]
         for q, a in _FEW_SHOT:
             msgs.append({"role": "user", "content": q})
             msgs.append({"role": "assistant", "content": json.dumps(a)})
+        turns = self._history_turns(history)
+        if turns:
+            msgs.append({"role": "system", "content": HISTORY_NOTE})
+            msgs.extend(turns)
+            msgs.append({"role": "system", "content": "Now classify the latest message:"})
         msgs.append({"role": "user", "content": message[:1500]})
         return msgs
 
+    def _history_turns(self, history: History | None) -> list[dict[str, str]]:
+        n = int(getattr(self.settings, "router_history_messages", 6) or 0)
+        if not history or n <= 0:
+            return []
+        out = []
+        for role, text in list(history)[-n:]:
+            role = "assistant" if role == "assistant" else "user"
+            t = " ".join(str(text or "").split())
+            if not t:
+                continue
+            if len(t) > HISTORY_CHARS:
+                t = t[: HISTORY_CHARS - 1] + "…"
+            out.append({"role": role, "content": t})
+        return out
+
     # ---- llm ----
     async def _ask_llm(
-        self, message: str, projects: list[ProjectConfig], *, has_image: bool
+        self, message: str, projects: list[ProjectConfig], *, has_image: bool, history: History | None = None
     ) -> RouterDecision | None:
-        msgs = self._messages(message, projects)
+        msgs = self._messages(message, projects, history)
         t0 = time.perf_counter()
         try:
             raw = await self.provider.classify_messages(msgs, _schema(projects))

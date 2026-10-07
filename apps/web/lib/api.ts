@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ChatRequest,
   ClaudeUsageSnapshot,
+  Conversation,
   DevServerStatus,
   ModelInfo,
   Project,
@@ -101,7 +102,11 @@ export const api = {
   shipReportCheck: (id: string, body: { section: "fixed" | "not_fixed"; index: number; checked: boolean }) =>
     request<ShipState>(`/projects/${pid(id)}/ship/report/check`, { method: "POST", body: json(body) }),
   devServer: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server`),
-  devServerStart: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server/start`, { method: "POST", timeoutMs: 150000 }),
+  /** Clear the "Task done" notice. Returns the updated ShipState. */
+  shipAck: (id: string) => request<ShipState>(`/projects/${pid(id)}/ship/ack`, { method: "POST" }),
+  /** `open: false` — the server never opens a browser; the UI opens the URL itself on a user click. */
+  devServerStart: (id: string) =>
+    request<DevServerStatus>(`/projects/${pid(id)}/dev-server/start`, { method: "POST", body: json({ open: false }), timeoutMs: 150000 }),
   devServerStop: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server/stop`, { method: "POST", timeoutMs: 20000 }),
 
   tasks: () => request<Task[]>("/tasks"),
@@ -120,7 +125,13 @@ export const api = {
 
   chat: (body: ChatRequest) =>
     request<ChatMessage>("/chat", { method: "POST", body: json(body), timeoutMs: 180000 }),
-  chatHistory: (conversationId = "default", limit = 100) =>
+  conversations: () => request<Conversation[]>("/conversations"),
+  createConversation: (title?: string) =>
+    request<Pick<Conversation, "id" | "title"> & Partial<Conversation>>("/conversations", { method: "POST", body: json(title ? { title } : {}) }),
+  renameConversation: (id: string, title: string) =>
+    request<Partial<Conversation>>(`/conversations/${encodeURIComponent(id)}`, { method: "PATCH", body: json({ title }) }),
+  deleteConversation: (id: string) => request<unknown>(`/conversations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  chatHistory: (conversationId = "default", limit = 200) =>
     request<ChatMessage[]>(`/chat/history?conversation_id=${encodeURIComponent(conversationId)}&limit=${limit}`),
 
   models: () => request<ModelInfo[]>("/models"),

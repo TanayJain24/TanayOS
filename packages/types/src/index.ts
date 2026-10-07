@@ -112,6 +112,7 @@ export interface ShipState {
   preexisting_changes: string[]; // files the user had modified/untracked before the agent started
   branch: string | null; // ship.branch (required)
   current_branch: string | null; // actual `git rev-parse --abbrev-ref HEAD`
+  ready_notice: boolean; // run finished with local_url: show "Task done — Open localhost"; clear via POST .../ship/ack
   updated_at: string;
 }
 
@@ -205,6 +206,14 @@ export interface ChatRequest {
   message: string;
   attachments?: ChatAttachment[];
   conversation_id?: string;
+}
+
+export interface Conversation {
+  id: string; // "default" is the legacy conversation
+  title: string; // "New chat" until the first user message auto-titles it (or PATCH renames it)
+  created_at: string;
+  updated_at: string;
+  message_count: number;
 }
 
 export interface ChatMessage {

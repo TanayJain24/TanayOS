@@ -142,6 +142,7 @@ class Orchestrator:
                 "claude_limit_5h_tokens": s.claude_limit_5h_tokens,
                 "claude_limit_7d_tokens": s.claude_limit_7d_tokens,
                 "projects": self.project_configs(),  # so by_project is keyed by project id, not cwd
+                "alert_state_path": str(s.data_dir / "usage_alerts.json"),  # don't re-alert after restarts
             },
         )
         if self.router is None:

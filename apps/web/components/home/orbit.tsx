@@ -60,6 +60,7 @@ export function Orbit() {
         active: p.status === "ACTIVE",
         ship,
         canPromote: ships[p.id]?.can_promote,
+        done: !!ships[p.id]?.ready_notice,
         progress: agentCount > 0 ? projectProgress(agents, p.id) : null,
       };
       state.percent = progressPercent(state.progress);

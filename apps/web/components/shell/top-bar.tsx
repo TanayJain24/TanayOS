@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { MessageSquare, Rocket } from "lucide-react";
+import { Menu, Rocket } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useStore, isAgentActive } from "@/lib/store";
 import { progressPercent } from "@/lib/progress";
@@ -10,22 +10,14 @@ import { AgentProgressView } from "@/components/agents/agent-progress";
 import { Dot } from "@/components/common/status";
 import { UsagePill } from "./usage-pill";
 import { ConnectionBadge } from "./connection-badge";
-
-export function Logo() {
-  return (
-    <svg viewBox="0 0 24 24" className="size-5" aria-hidden>
-      <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeOpacity="0.25" />
-      <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" strokeOpacity="0.5" />
-      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-      <circle cx="20.5" cy="8" r="1.3" fill="#7c9cff" />
-    </svg>
-  );
-}
+import { TaskDonePill } from "./task-done";
+import { Logo } from "./logo";
 
 function ReadyToPushPill() {
   const ships = useStore((s) => s.ships);
   const projects = useStore((s) => s.projects);
-  const ready = Object.values(ships).filter((s) => s.stage === "ready_to_push");
+  // projects with a pending "Task done" notice are listed by TaskDonePill instead
+  const ready = Object.values(ships).filter((s) => s.stage === "ready_to_push" && !s.ready_notice);
   if (!ready.length) return null;
   const first = projects.find((p) => p.id === ready[0].project_id);
   const name = first?.name ?? ready[0].project_id;
@@ -93,28 +85,31 @@ function RunningAgentsPill() {
 }
 
 export function TopBar() {
-
+  const set = useStore((s) => s.set);
   return (
-    <header className="sticky top-0 z-40 border-b border-white/[0.05] bg-[#07080b]/75 backdrop-blur-md">
-      <div className="mx-auto flex h-14 max-w-7xl items-center gap-4 px-5 sm:px-8">
-        <Link href="/" className="flex items-center gap-2.5 text-white/90 transition-colors hover:text-white">
+    <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#07080b]/75 backdrop-blur-md">
+      <div className="flex h-14 items-center gap-2 px-3 sm:gap-3 sm:px-5">
+        {/* narrow screens: the sidebar is a slide-over */}
+        <button
+          type="button"
+          aria-label="Open menu"
+          onClick={() => set({ sidebarOpen: true })}
+          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/55 transition-colors hover:bg-white/[0.06] hover:text-white md:hidden"
+        >
+          <Menu className="size-4" />
+        </button>
+        <Link href="/" className="flex shrink-0 items-center gap-2 text-white/90 md:hidden" aria-label="TanayOS home">
           <Logo />
-          <span className="text-[15px] font-medium tracking-tight">TanayOS</span>
         </Link>
 
-        <RunningAgentsPill />
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] sm:gap-3">
+          <RunningAgentsPill />
+          <TaskDonePill />
+          <ReadyToPushPill />
+        </div>
 
-        <ReadyToPushPill />
-
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           <ConnectionBadge />
-          <Link
-            href="/chat"
-            className="flex size-8 items-center justify-center rounded-full border border-white/[0.07] text-white/55 transition-colors hover:border-white/15 hover:text-white"
-            aria-label="Chat"
-          >
-            <MessageSquare className="size-3.5" />
-          </Link>
           <UsagePill />
         </div>
       </div>

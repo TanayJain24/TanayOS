@@ -5,7 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { TopBar } from "@/components/shell/top-bar";
-import { BottomNav } from "@/components/shell/bottom-nav";
+import { Sidebar } from "@/components/shell/sidebar";
 
 export const metadata: Metadata = {
   title: "TanayOS",
@@ -20,11 +20,15 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`dark ${GeistSans.variable} ${GeistMono.variable} h-full antialiased`}>
-      <body className="flex min-h-full flex-col font-sans">
+      <body className="min-h-full font-sans">
         <Providers>
-          <TopBar />
-          <main className="flex flex-1 flex-col pb-20">{children}</main>
-          <BottomNav />
+          <div className="flex min-h-dvh">
+            <Sidebar />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <TopBar />
+              <main className="flex flex-1 flex-col">{children}</main>
+            </div>
+          </div>
         </Providers>
       </body>
     </html>

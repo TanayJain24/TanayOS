@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { startConnection } from "@/lib/live";
+import { TaskDoneNotifier } from "@/components/shell/task-done";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => startConnection(), []);
@@ -11,10 +12,13 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <TooltipProvider delay={150}>
       {children}
+      <TaskDoneNotifier />
       <Toaster
         theme="dark"
         position="bottom-right"
-        offset={{ bottom: 84, right: 20 }}
+        // sits above the pinned chat composer
+        offset={{ bottom: 120, right: 20 }}
+        mobileOffset={{ bottom: 112, left: 12, right: 12 }}
         toastOptions={{
           classNames: {
             toast: "!bg-[#0f1117] !border-white/10 !text-white/90 !rounded-xl",

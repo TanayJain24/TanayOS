@@ -24,7 +24,18 @@ export function Thinking() {
   );
 }
 
-export function MessageList({ limit, compact, className }: { limit?: number; compact?: boolean; className?: string }) {
+export function MessageList({
+  limit,
+  compact,
+  className,
+  innerClassName,
+}: {
+  limit?: number;
+  compact?: boolean;
+  className?: string;
+  /** Centered column inside the (full-width) scroll area. */
+  innerClassName?: string;
+}) {
   const chat = useStore((s) => s.chat);
   const pending = useStore((s) => s.chatPending);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -37,11 +48,13 @@ export function MessageList({ limit, compact, className }: { limit?: number; com
   }, [chat.length, pending]);
 
   return (
-    <div ref={scrollRef} className={cn("space-y-4 overflow-y-auto", className)}>
-      {visible.map((m, i) => (
-        <MessageItem key={m.id} message={m} prompt={precedingPrompt(chat, start + i)} compact={compact} />
-      ))}
-      {pending && <Thinking />}
+    <div ref={scrollRef} className={cn("overflow-y-auto", className)}>
+      <div className={cn("space-y-4", innerClassName)}>
+        {visible.map((m, i) => (
+          <MessageItem key={m.id} message={m} prompt={precedingPrompt(chat, start + i)} compact={compact} />
+        ))}
+        {pending && <Thinking />}
+      </div>
     </div>
   );
 }

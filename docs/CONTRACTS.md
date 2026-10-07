@@ -49,6 +49,15 @@ worktrees live next to the repo (see agent-manager README).
 | GET | `/agents/{id}/diff` | | `{diff: string}` |
 | POST | `/chat` | `ChatRequest` | `ChatMessage` (assistant reply; may set `agent_id` / `handoff_url`) |
 | GET | `/chat/history` | `?conversation_id=default&limit=100` | `ChatMessage[]` |
+| GET | `/conversations` | `?limit=200` | `Conversation[]` = `{id, title, created_at, updated_at, message_count}` newest-updated first |
+| POST | `/conversations` | `{title?}` | `Conversation` (`title: "New chat"`, auto-titled from the first user message) |
+| GET / PATCH / DELETE | `/conversations/{id}` | PATCH `{title}` | `Conversation` / `{deleted: id}` (DELETE removes its messages; 404 unknown) |
+
+Chat routing is conversation-aware: follow-ups ("yes", "implement that", "code it up", "no no that's for <project> …")
+resolve deterministically against the previous request in the same conversation (runs a pending `suggested_command`,
+or starts Claude with the previous request + the local plan + the follow-up). The LLM router gets the last
+`ROUTER_HISTORY_MESSAGES` (default 6, 0 = off) turns of the current conversation only. Unprompted assistant messages
+(ship summaries) go to the conversation that started the task/agent, else the most recently updated one.
 | GET | `/models` | | `ModelInfo[]` |
 | GET | `/usage/claude` | | `ClaudeUsageSnapshot` |
 | GET | `/usage/summary` | `?days=1` | `{by_model: {...}, by_project: {...}, records: UsageRecord[]}` |
@@ -109,8 +118,10 @@ Flow, driven by the orchestrator's `ShipService`, which is deterministic with no
 4. On `agent.completed`: run each `ship.checks` command in the project folder (stage `checking`); stream output as
    `ship.updated` step details. Any failure → `checks_failed` (user can re-run checks or start a fix agent).
 5. If `open_local_after`: if nothing listens on `development.port`, start `development.command` as a managed
-   process (not tied to the agent), wait until `http://localhost:<port>` responds (timeout 120s), then run
-   `open http://localhost:<port>`. `local_url` set. Stage `ready_to_push`, `can_push` = commits_ahead > 0.
+   process (not tied to the agent; publishes `server.started` with the project id when newly started), wait until
+   `http://localhost:<port>` responds (timeout 120s). The browser is NOT opened: `local_url` is set and
+   `ready_notice = true` (UI shows "Task done — Open localhost"; cleared by `POST .../ship/ack` or the next run).
+   Stage `ready_to_push`, `can_push` = commits_ahead > 0.
 6. `POST /api/projects/{id}/ship/push {confirm: true}` (from the user's click only): re-verify branch, run
    `push_command`. Stage `pushed`, `can_promote` true.
 7. `POST /api/projects/{id}/ship/promote {confirm: true, verified_staging: true}`: only allowed when stage is
@@ -123,7 +134,8 @@ REST:
 | POST | `/projects/{id}/ship/checks` | | re-run checks → `ShipState` |
 | POST | `/projects/{id}/ship/push` | `{confirm: true}` | `ShipState` (400 without confirm) |
 | POST | `/projects/{id}/ship/promote` | `{confirm: true, verified_staging: true}` | `ShipState` |
-| POST | `/projects/{id}/dev-server/start` / `stop` | | `{running, url, pid}` |
+| POST | `/projects/{id}/ship/ack` | | clears `ready_notice` → `ShipState` |
+| POST | `/projects/{id}/dev-server/start` / `stop` | start: `{open?: bool}` (default false; true opens the browser when ready) | `{running, url, pid}` |
 | GET | `/projects/{id}/dev-server` | | `{running, url, pid, managed: bool}` |
 
 WS: `ship.updated` data = `ShipState`. Project detail response gains `ship: ShipState | null`.

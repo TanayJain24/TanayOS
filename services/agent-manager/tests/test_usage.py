@@ -36,7 +36,8 @@ def monitor(tmp_path, l5=1000, l7=10000, projects=None, notes=None):
 
 
 def test_levels():
-    assert [level_for(p) for p in (0, 59.9, 60, 80, 95, 200)] == ["ok", "ok", "warn", "high", "critical", "critical"]
+    # alerts only at 80% and 90%
+    assert [level_for(p) for p in (0, 60, 79.9, 80, 89.9, 90, 200)] == ["ok", "ok", "ok", "high", "high", "critical", "critical"]
 
 
 def test_windows_dedupe_and_by_project(tmp_path):
@@ -97,6 +98,7 @@ def test_warnings_fire_once_per_level(tmp_path):
     p = tmp_path / "projects" / "x" / "s.jsonl"
     notes = []
     m = monitor(tmp_path, l5=1000, l7=100000, notes=notes)
+    m.alert_state_path = tmp_path / "alerts.json"
     bus = EventBus()
     events = []
 
@@ -117,19 +119,26 @@ def test_warnings_fire_once_per_level(tmp_path):
         add("a", 100)
         await tick()  # 10% ok
         add("b", 550)
-        await tick()  # 65% warn
-        await tick()  # still warn -> no new warning
+        await tick()  # 65% -> no alert below 80%
         add("c", 200)
         await tick()  # 85% high
+        await tick()  # still high -> no new alert
         add("d", 150)
         await tick()  # 100% critical
         await tick()
 
     asyncio.run(main())
     warns = [e.data for e in events if e.type == "usage.warning"]
-    assert [(w["level"], w["window"]) for w in warns] == [("warn", "5h"), ("high", "5h"), ("critical", "5h")]
-    assert warns[0]["percent"] == 65.0 and "estimate" in warns[0]["message"]
-    assert len(notes) == 3
+    assert [(w["level"], w["window"]) for w in warns] == [("high", "5h"), ("critical", "5h")]
+    assert warns[0]["percent"] == 85.0 and "estimate" in warns[0]["message"]
+    assert len(notes) == 2
+
+    # a restarted monitor with the same state file doesn't alert again
+    m2 = monitor(tmp_path, l5=1000, l7=100000, notes=notes)
+    m2.alert_state_path = m.alert_state_path
+    m2._notified.update(__import__("json").loads(m.alert_state_path.read_text()))
+    m2.clock = m.clock
+    assert m2.check_warnings(asyncio.run(m2.snapshot())) == []
     assert sum(e.type == "usage.claude" for e in events) == 6
 
     # usage ages out -> level drops -> rising again warns again

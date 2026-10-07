@@ -150,7 +150,7 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
           value={text}
           autoFocus={autoFocus}
           rows={1}
-          placeholder={hero ? "What are we working on?" : "Message TanayOS…  (/ for commands)"}
+          placeholder="Message TanayOS…  (/ for commands)"
           onChange={(e) => {
             setText(e.target.value);
             autosize(e.target);

@@ -13,6 +13,7 @@ import {
   mockActivity,
   mockAgents,
   mockChat,
+  mockConversations,
   mockId,
   mockModels,
   mockProjects,
@@ -26,7 +27,7 @@ import {
 } from "./mock";
 import { notifyShipStage, notifyUsageWarning } from "./notify";
 import { applyEvent, isAgentActive, useStore } from "./store";
-import type { Agent, AgentProgress, ChatMessage, HelloMessage, Project, ShipConfig, ShipState, ShipStep, TanayEvent } from "./types";
+import type { Agent, AgentProgress, ChatMessage, Conversation, HelloMessage, Project, ShipConfig, ShipState, ShipStep, TanayEvent } from "./types";
 
 let ws: WebSocket | null = null;
 let probeTimer: ReturnType<typeof setInterval> | null = null;
@@ -71,18 +72,28 @@ async function goLive() {
   if (probeTimer) clearInterval(probeTimer);
   probeTimer = null;
 
-  const [projects, agents, tasks, usage, activity, chat, models] = await Promise.allSettled([
+  const [projects, agents, tasks, usage, activity, conversations, models] = await Promise.allSettled([
     api.projects(),
     api.agents(),
     api.tasks(),
     api.claudeUsage(),
     api.activity(100),
-    api.chatHistory(),
+    api.conversations(),
     api.models(),
   ]);
   if (projects.status === "rejected") throw projects.reason;
 
   const val = <T,>(r: PromiseSettledResult<T>, fallback: T) => (r.status === "fulfilled" ? r.value : fallback);
+  const convs = sortConversations(val(conversations, []));
+  // Older server without /conversations: everything lives in "default".
+  const remembered = lastConversation();
+  const active =
+    conversations.status === "rejected"
+      ? "default"
+      : remembered && convs.some((c) => c.id === remembered)
+        ? remembered
+        : (convs[0]?.id ?? null);
+  const chat = active ? await api.chatHistory(active).catch(() => [] as ChatMessage[]) : [];
   get().set({
     mode: "live",
     projects: projects.value,
@@ -90,7 +101,10 @@ async function goLive() {
     tasks: val(tasks, []),
     usage: val(usage, null),
     events: [...val(activity, [])].sort((a, b) => (a.ts < b.ts ? 1 : -1)),
-    chat: [...val(chat, [])].sort((a, b) => (a.created_at < b.created_at ? -1 : 1)),
+    chat: [...chat].sort((a, b) => (a.created_at < b.created_at ? -1 : 1)),
+    conversations: convs,
+    activeConversation: active,
+    unread: {},
     models: val(models, []),
     outputs: {},
     ships: {},
@@ -158,7 +172,67 @@ function scheduleReconnect() {
   }, delay);
 }
 
+/* ------------------------------ conversations ------------------------------ */
+
+const LAST_CONVERSATION_KEY = "tanayos.conversation";
+
+export function rememberConversation(id: string | null) {
+  try {
+    if (id) localStorage.setItem(LAST_CONVERSATION_KEY, id);
+    else localStorage.removeItem(LAST_CONVERSATION_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function lastConversation(): string | null {
+  try {
+    return localStorage.getItem(LAST_CONVERSATION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+const sortConversations = (list: Conversation[]) => [...list].sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+
+let convTimer: ReturnType<typeof setTimeout> | null = null;
+/** Re-read the conversation list (titles are set server-side from the first message). Debounced. */
+export function refreshConversations(): Promise<void> {
+  if (get().mode !== "live") return Promise.resolve();
+  if (convTimer) clearTimeout(convTimer);
+  return new Promise((resolve) => {
+    convTimer = setTimeout(async () => {
+      convTimer = null;
+      try {
+        const list = await api.conversations();
+        // keep a just-created conversation that the server hasn't listed yet
+        const active = get().activeConversation;
+        const local = get().conversations.find((c) => c.id === active && !list.some((x) => x.id === c.id));
+        get().set({ conversations: sortConversations(local ? [local, ...list] : list) });
+      } catch {
+        /* older server */
+      }
+      resolve();
+    }, 400);
+  });
+}
+
+function routeChatMessage(e: TanayEvent) {
+  const m = e.data as unknown as ChatMessage | undefined;
+  if (!m?.conversation_id) return;
+  if (get().mode === "live") {
+    if (!get().conversations.some((c) => c.id === m.conversation_id)) void refreshConversations();
+    return;
+  }
+  // mock: keep messages for conversations that aren't open
+  if (m.conversation_id !== get().activeConversation) {
+    const list = mockChats.get(m.conversation_id) ?? [];
+    if (!list.some((x) => x.id === m.id)) mockChats.set(m.conversation_id, [...list, m]);
+  }
+}
+
 function handleEvent(e: TanayEvent) {
+  if (e.type === "chat.message") routeChatMessage(e);
   const shipId = e.type === "ship.updated" ? ((e.data as Partial<ShipState>)?.project_id ?? e.project_id) : null;
   const prevStage = shipId ? get().ships[shipId]?.stage : undefined;
   const { stale } = applyEvent(e);
@@ -215,12 +289,15 @@ function goMock() {
     tasks: mockTasks(now),
     usage: mockUsage(now),
     events: mockActivity(now),
-    chat: mockChat(now),
+    ...mockChatState(now),
     models: mockModels(),
     outputs: {},
     ships: mockShipStates(now),
     shipConfigs: mockShipConfigs(),
-    devServers: { pantheon: { running: false, url: null, pid: null, managed: false } },
+    devServers: {
+      pantheon: { running: false, url: null, pid: null, managed: false },
+      "racing-ai": { running: false, url: null, pid: null, managed: false },
+    },
   });
   scripts.clear();
   scenarios.clear();
@@ -256,8 +333,37 @@ function seedOutput(a: Agent) {
   scripts.set(a.id, { lines, pos: pre, seq: chunks.length });
 }
 
+/* ------------------------------ mock conversations ------------------------------ */
+
+/** conversation id → messages (the open conversation's live copy is the store's `chat`). */
+const mockChats = new Map<string, ChatMessage[]>();
+/** agent id → conversation it was started from (its reports go back there). */
+const agentConversation = new Map<string, string>();
+
+function mockChatState(now: number) {
+  mockChats.clear();
+  agentConversation.clear();
+  const { conversations, messages, agentConversations } = mockConversations(now, mockChat(now));
+  for (const [id, list] of Object.entries(messages)) mockChats.set(id, list);
+  for (const [agent, conv] of Object.entries(agentConversations)) agentConversation.set(agent, conv);
+  const remembered = lastConversation();
+  const active = remembered && conversations.some((c) => c.id === remembered) ? remembered : (conversations[0]?.id ?? null);
+  return {
+    conversations: sortConversations(conversations),
+    activeConversation: active,
+    chat: active ? (mockChats.get(active) ?? []) : [],
+    unread: {},
+  };
+}
+
+export const mockConversationMessages = (id: string) => [...(mockChats.get(id) ?? [])];
+export const mockStashConversation = (id: string, chat: ChatMessage[]) => void mockChats.set(id, [...chat]);
+export const mockDropConversation = (id: string) => void mockChats.delete(id);
+
 /** Register a mock agent created from chat / Start Agent. */
 export function registerMockAgent(a: Agent) {
+  const conv = get().activeConversation;
+  if (conv) agentConversation.set(a.id, conv);
   const sc = mockScenarioFor(a.project_id, a.task);
   scenarios.set(a.id, sc);
   get().upsertAgent({ ...a, progress: emptyProgress() });
@@ -280,7 +386,7 @@ function mockOut(a: Agent, chunk: string) {
 function mockAssistant(a: Agent, content: string) {
   const m: ChatMessage = {
     id: mockId("msg"),
-    conversation_id: "default",
+    conversation_id: agentConversation.get(a.id) ?? get().activeConversation ?? "default",
     role: "assistant",
     content,
     created_at: isoNow(),
@@ -453,6 +559,7 @@ function mockShipAgentStarted(a: Agent) {
     s.report = null;
     s.links = [];
     s.preexisting_changes = scenarios.get(a.id)?.preexisting ?? [];
+    s.ready_notice = false;
   });
 }
 
@@ -476,11 +583,17 @@ function mockShipAgentDone(e: TanayEvent) {
       s.preexisting_changes = sc.preexisting;
     }
   });
-  mockRunChecks(pid);
+  mockRunChecks(pid, true);
 }
 
-/** Walk checks → dev server → ready_to_push. */
-export function mockRunChecks(pid: string) {
+/** Mock dev servers (the backend reads these from projects/*.yaml). */
+const MOCK_DEV: Record<string, { cmd: string; url: string; ready: string }> = {
+  "racing-ai": { cmd: "uvicorn app:app --port 8000", url: "http://localhost:8000", ready: "Uvicorn running on" },
+};
+const mockDev = (pid: string) => MOCK_DEV[pid] ?? { cmd: "npm run dev", url: "http://localhost:3000", ready: "▲ Next.js ready on" };
+
+/** Walk checks → dev server → ready_to_push. `afterAgent` raises the "Task done" notice at the end (never opens a browser). */
+export function mockRunChecks(pid: string, afterAgent = false) {
   const config = get().shipConfigs[pid];
   if (!config) return;
   patchShip(pid, (s) => {
@@ -500,8 +613,11 @@ export function mockRunChecks(pid: string) {
         if (nxt) setStep(s, nxt, "running", `$ ${nxt}`);
         else if (config.open_local_after) {
           s.stage = "starting_server";
-          setStep(s, "dev server", "running", "$ npm run dev\nwaiting for http://localhost:3000 …");
-        } else finishChecks(s, config);
+          setStep(s, "dev server", "running", `$ ${mockDev(pid).cmd}\nwaiting for ${mockDev(pid).url} …`);
+        } else {
+          finishChecks(s, config);
+          if (afterAgent && s.local_url) s.ready_notice = true;
+        }
       }),
     );
   });
@@ -510,13 +626,15 @@ export function mockRunChecks(pid: string) {
     return;
   }
   if (!config.open_local_after) return;
+  const dev = mockDev(pid);
   later(t + 1500, () => {
-    const url = "http://localhost:3000";
+    const url = dev.url;
     get().setDevServer(pid, { running: true, url, pid: 51234, managed: true });
     patchShip(pid, (s) => {
-      setStep(s, "dev server", "ok", `$ npm run dev\n▲ Next.js ready on ${url}\n$ open ${url}`);
+      setStep(s, "dev server", "ok", `$ ${dev.cmd}\n${dev.ready} ${url}`);
       s.local_url = url;
       finishChecks(s, config);
+      if (afterAgent) s.ready_notice = true;
     });
   });
 }
@@ -588,6 +706,13 @@ export function mockShipPromote(pid: string): Promise<void> {
       resolve();
     }),
   );
+}
+
+/** Mock POST /ship/ack. */
+export function mockShipAck(pid: string) {
+  patchShip(pid, (s) => {
+    s.ready_notice = false;
+  });
 }
 
 export { emit as emitMockEvent };

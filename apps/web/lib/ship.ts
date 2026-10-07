@@ -54,3 +54,16 @@ export function hostOf(url: string | null | undefined): string {
     return url;
   }
 }
+
+/** One line for the "Task done" notice: report counts, else the agent's summary, else where it's running. */
+export function taskDoneSummary(ship: ShipState, agentSummary?: string | null): string {
+  const r = ship.report;
+  if (r && (r.fixed.length || r.not_fixed.length)) {
+    const parts = [`${r.fixed.length} fixed`];
+    if (r.not_fixed.length) parts.push(`${r.not_fixed.length} not fixed`);
+    return parts.join(" · ");
+  }
+  const first = (r?.summary || agentSummary || "").trim().split("\n")[0]?.trim();
+  if (first) return first;
+  return ship.local_url ? `Running on ${hostOf(ship.local_url)}` : "Ready to review.";
+}

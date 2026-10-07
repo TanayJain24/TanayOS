@@ -17,6 +17,7 @@ import type {
   ShipStep,
   Task,
   TanayEvent,
+  Conversation,
 } from "./types";
 
 const iso = (t: number) => new Date(t).toISOString();
@@ -312,6 +313,72 @@ export function mockChat(now: number): ChatMessage[] {
   ];
 }
 
+/** A few past conversations for mock mode. Agents' reports go back to the conversation that started them. */
+export function mockConversations(
+  now: number,
+  statusChat: ChatMessage[],
+): { conversations: Conversation[]; messages: Record<string, ChatMessage[]>; agentConversations: Record<string, string> } {
+  const DAY = 24 * HOUR;
+  const msg = (conv: string, id: string, role: ChatMessage["role"], content: string, ago: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id,
+    conversation_id: conv,
+    role,
+    content,
+    created_at: iso(now - ago),
+    route: null,
+    provider: role === "assistant" ? "claude_code" : null,
+    agent_id: null,
+    handoff_url: null,
+    ...extra,
+  });
+  const messages: Record<string, ChatMessage[]> = {
+    c_status: statusChat.map((m) => ({ ...m, conversation_id: "c_status" })),
+    c_racing: [
+      msg("c_racing", "msg_r1", "user", "the 3d race against the ai wasn't working for me last time, fix it", 32 * MIN),
+      msg("c_racing", "msg_r2", "assistant", "Started a Claude Code agent on **Racing AI** for: “the 3d race against the ai wasn't working for me last time, fix it”.", 32 * MIN - 2000, {
+        agent_id: "agt_rac01",
+        route: route("coding_task", "racing-ai", "claude_code"),
+      }),
+    ],
+    c_pantheon: [
+      msg("c_pantheon", "msg_p1", "user", "pantheon: sweep the Supabase auth bugs on staging", DAY + 3 * HOUR),
+      msg("c_pantheon", "msg_p2", "assistant", "Started a Claude Code agent on **Pantheon** for the Supabase bug sweep.", DAY + 3 * HOUR - 2000, {
+        agent_id: "agt_pan01",
+        route: route("coding_task", "pantheon", "claude_code"),
+      }),
+    ],
+    c_rov: [
+      msg("c_rov", "msg_v1", "user", "why does the opencv build fail on the rov pi?", 4 * DAY),
+      msg("c_rov", "msg_v2", "assistant", "The arm64 wheel for `opencv-python` 4.10 isn't published for Python 3.13. Pin 3.12 or build from source with `-DWITH_FFMPEG=OFF`.", 4 * DAY - 4000, {
+        provider: "ollama",
+        route: route("general_question", "rov", "local"),
+      }),
+    ],
+    c_gens: [
+      msg("c_gens", "msg_g1", "user", "ideas for a better reward function in racing generations", 19 * DAY),
+      msg("c_gens", "msg_g2", "assistant", "Reward progress along the centerline, penalise wall contact and idle time, and add a small bonus for lap time improvement.", 19 * DAY - 5000, {
+        provider: "gemini",
+        route: route("general_question", "racing-generations", "external"),
+      }),
+    ],
+  };
+  const conv = (id: string, title: string): Conversation => {
+    const list = messages[id];
+    return { id, title, created_at: list[0].created_at, updated_at: list[list.length - 1].created_at, message_count: list.length };
+  };
+  return {
+    conversations: [
+      conv("c_status", "Status check"),
+      conv("c_racing", "Fix the 3D race against the AI"),
+      conv("c_pantheon", "Pantheon Supabase bug sweep"),
+      conv("c_rov", "OpenCV build fails on the ROV Pi"),
+      conv("c_gens", "Reward function ideas"),
+    ],
+    messages,
+    agentConversations: { agt_rac01: "c_racing", agt_pan01: "c_pantheon" },
+  };
+}
+
 function route(intent: Intent, project: string | null, agent: RouterDecision["agent"]): RouterDecision {
   return {
     project,
@@ -517,7 +584,7 @@ export function mockShipConfigs(): Record<string, ShipConfig> {
       promote_command: "git push origin origin/staging:main",
       promote_label: "Promote staging → main (production)",
     },
-    "racing-ai": plain(["python -m pytest -q"]),
+    "racing-ai": plain(["python -m pytest -q"], true),
     "racing-generations": plain(["python -m pytest -q"]),
     tanayos: plain(["npm run lint", "npm run typecheck"]),
     // not a git repo: no checks, nothing to push

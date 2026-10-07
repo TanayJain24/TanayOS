@@ -212,3 +212,110 @@ def test_fix_signals_dont_overreach(message, settings, projects, down_provider):
     from tanayos_router.rules import apply_rules
 
     assert apply_rules(message, projects).intent != "coding_task"
+
+
+# ---------- real chat-log failures: UI change requests, follow-ups, history ----------
+
+UI_CASES = [
+    ("on tanayos i like the bottom bar with agents tasks models but could u just put that on the left instead "
+     "same exact style tho", "coding_task", "tanayos"),
+    ("for tanayos move the bottom bar to the left hand side the one which has agents tasks models files and "
+     "activity and settings", "coding_task", "tanayos"),
+    ("no no thats for tanay os moving the bottom bar to the left hand side", "coding_task", "tanayos"),
+    ("make the send button bigger in pantheon", "coding_task", "pantheon"),
+    ("in pantheon the drills page should use dark mode", None, None),  # no change verb -> not forced
+    ("sort my downloads into folders", "file_organization", None),
+    ("move the summary function to utils in racing ai", "coding_task", "racing-ai"),
+    ("how do I change the theme in pantheon?", "simple_question", "pantheon"),  # a question, not a request
+    ("show me the agents", "system_query", None),
+]
+
+
+@pytest.mark.parametrize("message,intent,project", UI_CASES)
+def test_ui_change_rules(message, intent, project, projects):
+    from tanayos_router.rules import CONFIDENT, apply_rules
+
+    d = apply_rules(message, projects)
+    if intent is None:
+        assert d.intent != "coding_task" or d.confidence < CONFIDENT, d
+        return
+    assert (d.intent, d.project) == (intent, project), d
+    if intent == "coding_task":
+        assert d.confidence >= CONFIDENT and d.decided_by == "rules"
+
+
+@pytest.mark.parametrize("message,kind,project", [
+    ("idk figure it out and code it up", "action", None),
+    ("yes implement that, i dont need a plan first, its pretty straightforward", "action", None),
+    ("no no thats for tanay os moving the bottom bar to the left hand side", "correction", "tanayos"),
+    ("yes", "affirm", None), ("yeah do it", "affirm", None), ("go ahead", "action", None),
+    ("implement it", "action", None), ("do that", "action", None), ("just do it", "affirm", None),
+    ("i dont need a plan", "action", None), ("ship it", "action", None), ("start it", "action", None),
+    ("same for pantheon", "same_for", "pantheon"),
+    ("ok thanks", None, None), ("no", None, None), ("what is it", None, None),
+    ("the 3d race against the ai wasn't working for me last time, fix it", None, None),
+    ("yes but make the bar blue too", None, None), ("sort my downloads into folders", None, None),
+])
+def test_detect_followup(message, kind, project, projects):
+    from tanayos_router.rules import detect_followup
+
+    f = detect_followup(message, projects)
+    assert (f.kind if f else None) == kind, (message, f)
+    assert (f.project.id if f and f.project else None) == project
+
+
+def test_llm_plan_answer_upgraded_and_file_org_needs_files(settings, projects):
+    # model says file_organization for a UI request the rules only weakly matched -> upgraded (asks first)
+    provider = OllamaProvider(settings, transport=_llm_transport({"intent": "file_organization", "project": "tanayos"}, []))
+    r = build_router(settings, provider=provider)
+    d = run(r.route("tanayos: the panel thing, swap its colours with the header please", projects))
+    assert d.intent == "coding_task" and d.project == "tanayos", d
+    # "files" only as a noun inside a UI description, no organize verb -> not file_organization
+    d = run(r.route("for tanayos, the one which has agents tasks models files and activity", projects))
+    assert d.intent == "simple_question" and d.project == "tanayos", d
+    # real file organization stays
+    provider = OllamaProvider(settings, transport=_llm_transport({"intent": "file_organization", "project": "none"}, []))
+    d = run(build_router(settings, provider=provider).route("my papers are everywhere, group the pdfs", projects))
+    assert d.intent == "file_organization"
+
+
+def test_enforce_change_requests_unit(projects):
+    from tanayos_router.rules import enforce_change_requests, make_decision
+
+    d = make_decision("simple_question", project=projects[4], message="x", confidence=0.7, reason="r", decided_by="llm")
+    up = enforce_change_requests(d, "put the tabs on the left in tanayos", projects)
+    assert up.intent == "coding_task" and up.decided_by == "llm" and up.requires_coding_agent
+    q = enforce_change_requests(d, "how does the tanayos sidebar work?", projects)
+    assert q.intent == "simple_question"
+
+
+def test_history_inserted_after_cached_prefix(settings, projects):
+    seen: list = []
+    provider = OllamaProvider(settings, transport=_llm_transport({"intent": "coding_task", "project": "tanayos"}, seen))
+    r = build_router(settings, provider=provider)
+    hist = [("user", f"msg {i} " + "y" * 300) for i in range(9)] + [("assistant", "a plan")]
+    d = run(r.route("hmm ok whatever you think", projects, history=hist))
+    assert d.intent == "coding_task" and d.project == "tanayos"
+    msgs = seen[-1]["messages"]
+    base = r._messages("hmm ok whatever you think", projects)
+    assert msgs[:-1][:len(base) - 1] == base[:-1]  # identical fixed prefix
+    assert msgs[len(base) - 1]["content"].startswith("Earlier conversation")
+    turns = msgs[len(base):-2]
+    assert len(turns) == 6 and turns[-1] == {"role": "assistant", "content": "a plan"}
+    assert all(len(t["content"]) <= 200 for t in turns) and turns[0]["content"].startswith("msg 4")
+
+    # ROUTER_HISTORY_MESSAGES=0 disables; no history -> unchanged prompt (backward compatible)
+    settings.router_history_messages = 0
+    run(r.route("hmm ok whatever you think", projects, history=hist))
+    assert seen[-1]["messages"] == base
+    run(r.route("hmm ok whatever you think", projects))
+    assert seen[-1]["messages"] == base
+
+
+def test_history_knob_from_env(monkeypatch):
+    from tanayos_router import Settings
+
+    monkeypatch.setenv("ROUTER_HISTORY_MESSAGES", "3")
+    assert Settings.from_env().router_history_messages == 3
+    monkeypatch.setenv("ROUTER_HISTORY_MESSAGES", "")
+    assert Settings.from_env().router_history_messages == 6

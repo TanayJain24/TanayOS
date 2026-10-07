@@ -66,6 +66,18 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     data TEXT NOT NULL                 -- full ChatMessage JSON
 );
 CREATE INDEX IF NOT EXISTS chat_conv ON chat_messages(conversation_id, created_at);
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT 'New chat',
+    titled INTEGER NOT NULL DEFAULT 0,  -- 1 once auto-titled from the first message or renamed
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_origins (  -- which conversation started a task / agent
+    ref_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
@@ -104,6 +116,7 @@ CREATE INDEX IF NOT EXISTS rel_src ON relations(src_type, src_id);
 CREATE INDEX IF NOT EXISTS rel_dst ON relations(dst_type, dst_id);
 """
 
+NEW_CHAT_TITLE = "New chat"
 ACTIVE_AGENT_STATUSES = ("QUEUED", "STARTING", "RUNNING", "WAITING")
 OPEN_TASK_STATUSES = ("TODO", "IN_PROGRESS", "BLOCKED", "WAITING")
 
@@ -256,10 +269,91 @@ class Database:
 
     # ---- chat ----
     def save_chat(self, m: ChatMessage) -> None:
+        ts = iso(m.created_at)
+        with self._lock:
+            self.execute(
+                "INSERT OR REPLACE INTO chat_messages(id,conversation_id,role,content,created_at,data) VALUES (?,?,?,?,?,?)",
+                (m.id, m.conversation_id, m.role, m.content, ts, m.model_dump_json()),
+            )
+            self.execute(
+                "INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at) VALUES (?,?,0,?,?)",
+                (m.conversation_id, NEW_CHAT_TITLE, ts, ts),
+            )
+            self.execute("UPDATE conversations SET updated_at=? WHERE id=? AND updated_at < ?",
+                         (ts, m.conversation_id, ts))
+
+    # ---- conversations ----
+    def _conversation_dict(self, row: sqlite3.Row, count: int) -> dict[str, Any]:
+        return {"id": row["id"], "title": row["title"], "created_at": row["created_at"],
+                "updated_at": row["updated_at"], "message_count": count}
+
+    def create_conversation(self, conversation_id: str, title: str = NEW_CHAT_TITLE) -> dict[str, Any]:
+        ts = iso(now())
+        self.execute("INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at) VALUES (?,?,?,?,?)",
+                     (conversation_id, title, 0 if title == NEW_CHAT_TITLE else 1, ts, ts))
+        return self.get_conversation(conversation_id)  # type: ignore[return-value]
+
+    def _ensure_conversation_rows(self) -> None:
+        """Back-compat: conversations that only exist as chat_messages (e.g. "default") get a row."""
         self.execute(
-            "INSERT OR REPLACE INTO chat_messages(id,conversation_id,role,content,created_at,data) VALUES (?,?,?,?,?,?)",
-            (m.id, m.conversation_id, m.role, m.content, iso(m.created_at), m.model_dump_json()),
+            "INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at) "
+            "SELECT conversation_id, ?, 0, MIN(created_at), MAX(created_at) FROM chat_messages GROUP BY conversation_id",
+            (NEW_CHAT_TITLE,),
         )
+
+    def get_conversation(self, conversation_id: str) -> dict[str, Any] | None:
+        self._ensure_conversation_rows()
+        row = self.one("SELECT * FROM conversations WHERE id=?", (conversation_id,))
+        if row is None:
+            return None
+        n = self.one("SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id=?", (conversation_id,))["n"]
+        return self._conversation_dict(row, n)
+
+    def list_conversations(self, limit: int = 200) -> list[dict[str, Any]]:
+        self._ensure_conversation_rows()
+        counts = {r["conversation_id"]: r["n"] for r in self.query(
+            "SELECT conversation_id, COUNT(*) AS n FROM chat_messages GROUP BY conversation_id")}
+        rows = self.query("SELECT * FROM conversations ORDER BY updated_at DESC, rowid DESC LIMIT ?", (limit,))
+        return [self._conversation_dict(r, counts.get(r["id"], 0)) for r in rows]
+
+    def rename_conversation(self, conversation_id: str, title: str) -> dict[str, Any] | None:
+        if self.get_conversation(conversation_id) is None:
+            return None
+        self.execute("UPDATE conversations SET title=?, titled=1, updated_at=? WHERE id=?",
+                     (title, iso(now()), conversation_id))
+        return self.get_conversation(conversation_id)
+
+    def auto_title_conversation(self, conversation_id: str, title: str) -> bool:
+        """Set the title from the first user message unless it was already titled/renamed."""
+        ts = iso(now())
+        with self._lock:
+            self.execute("INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at) VALUES (?,?,0,?,?)",
+                         (conversation_id, NEW_CHAT_TITLE, ts, ts))
+            cur = self.execute("UPDATE conversations SET title=?, titled=1 WHERE id=? AND titled=0",
+                               (title, conversation_id))
+        return cur.rowcount > 0
+
+    def delete_conversation(self, conversation_id: str) -> bool:
+        with self._lock:
+            n1 = self.execute("DELETE FROM chat_messages WHERE conversation_id=?", (conversation_id,)).rowcount
+            n2 = self.execute("DELETE FROM conversations WHERE id=?", (conversation_id,)).rowcount
+            self.execute("DELETE FROM chat_origins WHERE conversation_id=?", (conversation_id,))
+        return bool(n1 or n2)
+
+    def set_origin(self, ref_id: str | None, conversation_id: str) -> None:
+        if ref_id:
+            self.execute("INSERT OR REPLACE INTO chat_origins(ref_id,conversation_id,created_at) VALUES (?,?,?)",
+                         (ref_id, conversation_id, iso(now())))
+
+    def origin_conversation(self, *ref_ids: str | None) -> str | None:
+        """Conversation that started the given agent/task ids (first match); else the most recently updated one."""
+        for ref in ref_ids:
+            if ref:
+                row = self.one("SELECT conversation_id FROM chat_origins WHERE ref_id=?", (ref,))
+                if row is not None:
+                    return row["conversation_id"]
+        row = self.one("SELECT id FROM conversations ORDER BY updated_at DESC, rowid DESC LIMIT 1")
+        return row["id"] if row is not None else None
 
     def chat_history(self, conversation_id: str, limit: int = 100) -> list[ChatMessage]:
         rows = self.query(

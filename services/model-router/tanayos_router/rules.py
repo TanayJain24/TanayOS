@@ -15,7 +15,7 @@ CODING_TOOLS = ["filesystem", "git", "terminal"]
 _POLITE = re.compile(
     r"^\s*(?:(?:hey|hi|hello|ok|okay|yo|so|alright)\b[\s,!.]*)?"
     r"(?:(?:please|pls|plz|kindly|can you|could you|would you|will you|can u|"
-    r"i need you to|i want you to|i'd like you to|go ahead and|let'?s|lets|quickly|now)\b[\s,]*)*",
+    r"could u|would u|can ya|i need you to|i want you to|i'd like you to|go ahead and|let'?s|lets|quickly|now|just)\b[\s,]*)*",
     re.IGNORECASE,
 )
 
@@ -124,6 +124,62 @@ _QUESTION_START = re.compile(
     r"explain|tell me|describe|define|summari[sz]e|compare)\b",
     re.IGNORECASE,
 )
+
+# UI / code-change vocabulary: "move the bottom bar to the left", "make the send button bigger".
+_UI_NOUNS = (
+    r"(?:bottom|top|side|nav|status|tool|menu|tab|title|search|scroll|progress|task)?\s?bars?|sidebars?|navbars?|toolbars?|"
+    r"buttons?|layouts?|pages?|screens?|ui|ux|styles?|styling|colou?rs?|fonts?|themes?|components?|modals?|"
+    r"dialogs?|panels?|panes?|menus?|tabs?|icons?|animations?|spacing|padding|margins?|mobile|responsive|"
+    r"dark\s+mode|light\s+mode|header|footer|card|cards|widgets?|tooltips?|dropdowns?|inputs?|forms?|"
+    r"chat\s+box|text\s?box|logo|background|borders?|css|tailwind|view|views|window"
+)
+_CODE_NOUNS = (
+    r"functions?|methods?|class(?:es)?|modules?|endpoints?|api|routes?|router|tests?|scripts?|code|codebase|"
+    r"bugs?|features?|database|schema|queries|query|hooks?|props?|state|backend|frontend|server|handler|config"
+)
+_CHANGE_VERBS = (
+    r"mov(?:e|es|ed|ing)|put(?:s|ting)?|chang(?:e|es|ed|ing)|mak(?:e|es|ing)|add(?:s|ed|ing)?|"
+    r"remov(?:e|es|ed|ing)|hid(?:e|es|ing)|show(?:s|ing)?|resiz(?:e|es|ed|ing)|align(?:s|ed|ing)?|"
+    r"swap(?:s|ped|ping)?|restyl(?:e|es|ed|ing)|redesign(?:s|ed|ing)?|implement(?:s|ed|ing)?|"
+    r"code\s+(?:it|that|this|up)|cod(?:e|ing)|build(?:s|ing)?|shift(?:s|ed|ing)?|relocat(?:e|ing)|"
+    r"switch(?:es|ed|ing)?|replac(?:e|es|ed|ing)|rearrang(?:e|es|ed|ing)|tweak(?:s|ed|ing)?|"
+    r"fix(?:es|ed|ing)?|updat(?:e|es|ed|ing)|refactor(?:s|ed|ing)?|renam(?:e|es|ed|ing)|"
+    r"turn\s+(?:\w+\s+)?into|get\s+rid\s+of"
+)
+_UI_NOUN_RE = re.compile(rf"\b(?:{_UI_NOUNS})\b", re.IGNORECASE)
+_CODE_NOUN_RE = re.compile(rf"\b(?:{_CODE_NOUNS})\b", re.IGNORECASE)
+_CHANGE_VERB_RE = re.compile(rf"\b(?:{_CHANGE_VERBS})\b", re.IGNORECASE)
+_SHOW_ME = re.compile(r"\bshow\s+(me|us)\b", re.IGNORECASE)
+
+# file_organization needs real file/folder words (not "the bar with agents tasks models files and activity")
+_FILE_NOUNS = re.compile(
+    r"\b(files?|folders?|downloads|desktop|papers|pdfs?|documents|docs|screenshots|photos|directory|directories)\b",
+    re.IGNORECASE,
+)
+_FILE_ORG_VERBS = re.compile(
+    r"\b(organi[sz]e|sort|declutter|tidy|clean\s*up|arrange|dedupe|deduplicate|rename|group|archive|file\s+away)\b",
+    re.IGNORECASE,
+)
+
+
+def is_change_request(message: str, *, code_nouns: bool = False) -> bool:
+    """Change verb + UI noun (or code noun when `code_nouns`), and not a "how do I ..." question."""
+    text = strip_polite(_norm(message))
+    if _QUESTION_START.search(text) and not re.match(r"^(can|could|would|will)\b", text, re.IGNORECASE):
+        return False
+    verbs = [m for m in _CHANGE_VERB_RE.finditer(text)
+             if not (m.group(0).lower().startswith("show") and _SHOW_ME.match(text, m.start()))]
+    if not verbs:
+        return False
+    if _UI_NOUN_RE.search(text):
+        return True
+    return code_nouns and bool(_CODE_NOUN_RE.search(text))
+
+
+def is_file_organization(message: str) -> bool:
+    text = _norm(message)
+    return bool(_FILE_NOUNS.search(text)) and (bool(_FILE_ORG_VERBS.search(text)) or _any(_FILE_ORG, text.lower()))
+
 
 _SYSTEM = _c(
     r"\bwhat'?s\s+(currently\s+|still\s+|now\s+)?running\b",
@@ -284,8 +340,12 @@ def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool 
             return dec("coding_task", 0.85, f"coding request with screenshot for {project.name}")
         return dec("image_question", 0.95, "image attached")
 
+    # UI / code change on a project ("on tanayos ... put the bottom bar on the left") is a coding task,
+    # even when it doesn't start with a verb.
+    ui_change = project is not None and is_change_request(text)
+
     # 3. state questions (skip when the message is an imperative coding request)
-    if not imperative_coding:
+    if not imperative_coding and not ui_change:
         if _any(_USAGE_STRONG, low) or _USAGE_WEAK.match(low):
             return dec("usage_query", 0.9, "asks about Claude/model usage or limits")
         if _any(_SYSTEM, low):
@@ -301,6 +361,8 @@ def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool 
         return dec("file_organization", 0.85, "organize files/folders")
 
     # 6. coding
+    if ui_change and project is not None:
+        return dec("coding_task", 0.9 if imperative_coding else 0.85, f"UI/code change for {project.name}")
     if coding_signal and project is not None:
         conf = 0.9 if imperative_coding else 0.85
         return dec("coding_task", conf, f"coding request for {project.name}")
@@ -319,3 +381,107 @@ def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool 
     if _QUESTION_START.search(low) or raw.endswith("?"):
         return dec("general_question", 0.7, "general question")
     return dec("general_question", 0.4, "unclear")
+
+
+# ---------- after the LLM: belt and braces ----------
+
+def enforce_change_requests(decision: RouterDecision, message: str, projects: list[ProjectConfig]) -> RouterDecision:
+    """Never answer a change request about a project with a local-model "plan": a project + change verb +
+    UI/code noun is a coding task whatever the model said. file_organization needs file/folder words."""
+    project = next((p for p in projects if p.id == decision.project), None)
+    if project is None:
+        project = best_project(message, projects)
+    if decision.intent in ("simple_question", "file_organization", "research") and project is not None \
+            and is_change_request(message, code_nouns=True):
+        return make_decision(
+            "coding_task", project=project, message=message, confidence=decision.confidence,
+            reason=f"{decision.reason} → change request for {project.name}, upgraded to coding_task".strip(" →"),
+            decided_by=decision.decided_by,
+        )
+    if decision.intent == "file_organization" and not is_file_organization(message):
+        intent = "simple_question" if project is not None else "general_question"
+        return make_decision(
+            intent, project=project, message=message, confidence=min(decision.confidence, 0.6),
+            reason=f"{decision.reason} (no files/folders mentioned → {intent})", decided_by=decision.decided_by,
+        )
+    return decision
+
+
+# ---------- conversation follow-ups ("yes", "implement that", "no no that's for tanayos") ----------
+
+@dataclass
+class FollowUp:
+    kind: str  # "affirm" (bare yes/ok) | "action" (do it / implement that / code it up) | "correction" | "same_for"
+    project: ProjectConfig | None = None  # project named in the follow-up, if any
+
+
+_AFFIRM = r"(?:yes+|yeah+|yea|yep|yup|ya|sure|ok(?:ay)?|k|alright|right|correct|exactly|perfect|great|cool|nice|please|pls|absolutely|definitely|do\s+it)"
+_ACTION = (
+    r"(?:go\s+ahead|go\s+for\s+it|do\s+it|do\s+that|do\s+this|just\s+do\s+it|let'?s\s+do\s+it|lets\s+go|let'?s\s+go|"
+    r"(?:implement|build|code|make|ship|start|fix|apply|run|execute|launch|finish)\s+(?:it|that|this|them|those|the\s+plan|that\s+plan)"
+    r"(?:\s+(?:up|now|then|please|pls))?|code\s+it\s+up|figure\s+it\s+out|make\s+it\s+happen|"
+    r"sounds\s+good|that\s+works|send\s+it|proceed|start\s+(?:the\s+)?(?:agent|claude|coding))"
+)
+_NO_PLAN = r"(?:i\s+)?(?:don'?t|do\s+not|dont)\s+need\s+(?:a\s+|the\s+|any\s+)?plan|no\s+plan|skip\s+the\s+plan|without\s+a\s+plan"
+_FILLER = r"(?:idk|i\s+don'?t\s+know|dunno|just|then|now|and|so|please|pls|plz|ok|okay|yes|yeah|man|bro|lol|already|first)"
+_FU_ACTION_RE = re.compile(rf"(?:^|[\s,.;!])(?:{_ACTION})(?=$|[\s,.;!?])", re.IGNORECASE)
+_FU_NO_PLAN_RE = re.compile(_NO_PLAN, re.IGNORECASE)
+_FU_AFFIRM_ONLY = re.compile(rf"^(?:{_AFFIRM})(?:[\s,.!]+(?:{_AFFIRM}|{_FILLER}))*[\s.!]*$", re.IGNORECASE)
+_FU_AFFIRM_START = re.compile(rf"^(?:{_AFFIRM})\b", re.IGNORECASE)
+_FU_CORRECTION = re.compile(
+    r"^(?:no+|nah|nope|wait|sorry|oops)\b[\s,.!]*(?:(?:no+|nah|wait)\b[\s,.!]*)*"
+    r"(?:(?:that'?s|thats|that\s+was|it'?s|its|it\s+was|this\s+is|i\s+meant|i\s+mean|meant|wrong\s+project)\b[\s,]*)?"
+    r"(?:(?:for|on|in|about|to)\s+)?(?:the\s+)?",
+    re.IGNORECASE,
+)
+_FU_SAME_FOR = re.compile(r"^(?:and\s+|now\s+|also\s+)?(?:(?:do\s+)?(?:the\s+)?same\s+(?:thing\s+)?(?:for|on|in)|same\s+for)\b",
+                          re.IGNORECASE)
+_FU_MAX_WORDS = 25
+
+
+def detect_followup(message: str, projects: list[ProjectConfig]) -> FollowUp | None:
+    """Messages that mostly point back at the previous request. Deterministic; no LLM."""
+    raw = _norm(message)
+    if not raw or raw.startswith("/"):
+        return None
+    text = strip_polite(raw)
+    words = text.split()
+    if not words or len(words) > _FU_MAX_WORDS:
+        return None
+    named = best_project(raw, projects)
+
+    if _FU_SAME_FOR.match(text) and named is not None:
+        return FollowUp("same_for", named)
+    m = _FU_CORRECTION.match(text)
+    if m and m.end() > 0 and named is not None:
+        rest = text[m.end():]
+        # the project is named right after "no no that's for" ("no no thats for tanay os moving ...")
+        first = match_projects(rest, projects)
+        if first and first[0].start == 0:
+            return FollowUp("correction", named)
+    if _FU_AFFIRM_ONLY.match(text):
+        return FollowUp("affirm", named)
+    # "yes implement that, i dont need a plan first" / "idk figure it out and code it up"
+    if _FU_ACTION_RE.search(" " + text) or _FU_NO_PLAN_RE.search(text):
+        # but not a fresh, self-contained request ("the 3d race wasn't working last time, fix it")
+        if _content_words(text, projects) > _FU_MAX_CONTENT:
+            return None
+        return FollowUp("action", named)
+    return None
+
+
+_FU_MAX_CONTENT = 4
+_STOP = set("""a an the i im i'm me my u you your it its it's that thats that's this these those them they to of for on in
+at with and or but so just really pretty very quite kinda first then now already also too is are was be been being do
+does did dont don't not no it'll ill i'll we we're lets let's please pls plz idk know think guess man bro lol ok okay
+yes yeah yep sure fine simple easy straightforward obvious enough as well like thing stuff same go ahead""".split())
+
+
+def _content_words(text: str, projects: list[ProjectConfig]) -> int:
+    t = text
+    for m in reversed(match_projects(t, projects)):
+        t = t[:m.start] + " " + t[m.end:]
+    t = _FU_ACTION_RE.sub(" ", " " + t)
+    t = _FU_NO_PLAN_RE.sub(" ", t)
+    words = re.findall(r"[a-z0-9']+", t.lower())
+    return sum(1 for w in words if w not in _STOP)

@@ -64,7 +64,7 @@ class ShipConfig(BaseModel):
     branch: str | None = None  # required current branch when use_worktree is false (e.g. "staging")
     pull_before_start: bool = False  # `git pull --ff-only` before each agent run
     checks: list[str] = []  # run in order after the agent completes, e.g. ["npm run lint", "npm run typecheck"]
-    open_local_after: bool = False  # ensure `development` server is up and open it in the browser
+    open_local_after: bool = False  # ensure `development` server is up after checks (sets local_url; never opens a browser)
     push_command: str | None = None  # e.g. "git push origin staging" (user clicks "Push to staging")
     promote_command: str | None = None  # e.g. "git push origin origin/staging:main" (needs push first + confirm)
     promote_label: str = "Promote to main"
@@ -145,6 +145,9 @@ class ShipState(BaseModel):
     preexisting_changes: list[str] = []  # files the user had modified before the agent started
     branch: str | None = None  # ship.branch (what the folder must be on)
     current_branch: str | None = None  # what `git rev-parse --abbrev-ref HEAD` says right now
+    # True once a run finished (ready_to_push / idle) with a local_url: the UI shows "Task done — Open localhost".
+    # Cleared by POST /api/projects/{id}/ship/ack or when the next run starts. TanayOS never opens the browser itself.
+    ready_notice: bool = False
     updated_at: datetime = Field(default_factory=now)
 
 

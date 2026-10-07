@@ -111,6 +111,8 @@ export interface ShipState {
   links?: ShipLink[];
   /** Files the user had modified before the agent started. */
   preexisting_changes?: string[];
+  /** True when an agent run finished and the result is ready to look at (local_url set). Cleared by POST /ship/ack. */
+  ready_notice?: boolean;
   /** Optional (UI asks the backend for these so dialogs can show the exact commands). */
   push_command?: string | null;
   promote_command?: string | null;
@@ -226,6 +228,15 @@ export interface ChatRequest {
   message: string;
   attachments?: ChatAttachment[];
   conversation_id?: string;
+}
+
+/** GET /api/conversations (newest first). Title is auto-set from the first user message. */
+export interface Conversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
 }
 
 export interface ChatMessage {

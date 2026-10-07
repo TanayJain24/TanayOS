@@ -8,6 +8,7 @@ import type {
   AgentStatus,
   ChatMessage,
   ClaudeUsageSnapshot,
+  Conversation,
   DevServerStatus,
   ModelInfo,
   Project,
@@ -43,8 +44,19 @@ interface State {
   events: TanayEvent[]; // newest first
   usage: ClaudeUsageSnapshot | null;
   models: ModelInfo[];
-  chat: ChatMessage[]; // oldest first
+  /** Messages of the active conversation only, oldest first. */
+  chat: ChatMessage[];
   chatPending: boolean;
+  /** Conversation list, newest (updated_at) first. */
+  conversations: Conversation[];
+  /** null = a fresh, not-yet-created "New chat". */
+  activeConversation: string | null;
+  /** Conversations that got a message while not open. */
+  unread: Record<string, boolean>;
+  /** Desktop: sidebar collapsed to icons. */
+  sidebarCollapsed: boolean;
+  /** Narrow screens: sidebar slide-over open. */
+  sidebarOpen: boolean;
   outputs: Record<string, OutputBuffer>;
   /** ShipState keyed by project_id */
   ships: Record<string, ShipState>;
@@ -75,6 +87,35 @@ function upsert<T extends { id: string }>(list: T[], item: Partial<T> & { id: st
   return next;
 }
 
+/** Bump a conversation for a new message (re-sorting newest first); unknown ids get a placeholder row. */
+function touchConversation(list: Conversation[], m: ChatMessage): Conversation[] {
+  if (!m.conversation_id || m.id.startsWith("local_")) return list;
+  const cur = list.find((c) => c.id === m.conversation_id);
+  const firstUser = m.role === "user" && (!cur || !cur.message_count || cur.title === "New chat");
+  const next: Conversation = cur
+    ? {
+        ...cur,
+        updated_at: m.created_at > cur.updated_at ? m.created_at : cur.updated_at,
+        message_count: cur.message_count + 1,
+        title: firstUser ? chatTitle(m.content) : cur.title,
+      }
+    : {
+        id: m.conversation_id,
+        title: m.role === "user" ? chatTitle(m.content) : "New chat",
+        created_at: m.created_at,
+        updated_at: m.created_at,
+        message_count: 1,
+      };
+  return [next, ...list.filter((c) => c.id !== next.id)].sort((x, y) => (x.updated_at < y.updated_at ? 1 : -1));
+}
+
+/** Title from the first user message (the server does the same). */
+export function chatTitle(text: string): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t) return "New chat";
+  return t.length > 48 ? `${t.slice(0, 47).trimEnd()}…` : t;
+}
+
 export const useStore = create<State>((set) => ({
   mode: "connecting",
   wsConnected: false,
@@ -87,6 +128,11 @@ export const useStore = create<State>((set) => ({
   models: [],
   chat: [],
   chatPending: false,
+  conversations: [],
+  activeConversation: null,
+  unread: {},
+  sidebarCollapsed: false,
+  sidebarOpen: false,
   outputs: {},
   ships: {},
   shipConfigs: {},
@@ -121,6 +167,11 @@ export const useStore = create<State>((set) => ({
 
   addChat: (m) =>
     set((s) => {
+      const conversations = touchConversation(s.conversations, m);
+      // A message for a conversation that isn't open: remember it as unread, don't show it here.
+      if (m.conversation_id && m.conversation_id !== s.activeConversation) {
+        return { conversations, unread: { ...s.unread, [m.conversation_id]: true } };
+      }
       if (s.chat.some((x) => x.id === m.id)) return { chat: s.chat.map((x) => (x.id === m.id ? m : x)) };
       if (m.role === "user") {
         // Replace the optimistic local copy of this message, if any.
@@ -128,12 +179,11 @@ export const useStore = create<State>((set) => ({
         if (local !== -1) {
           const chat = s.chat.slice();
           chat[local] = m;
-          return { chat };
+          return { chat, conversations };
         }
       }
-      return { chat: [...s.chat, m] };
+      return { chat: [...s.chat, m], conversations };
     }),
-
   setOutputBacklog: (agentId, chunks, startSeq = 0) =>
     set((s) => {
       const backlog = chunks.map((chunk, i) => ({ seq: startSeq + i, chunk }));

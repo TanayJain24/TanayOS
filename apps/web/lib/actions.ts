@@ -4,19 +4,117 @@
 // mock behaviour when the backend is offline.
 
 import { api, type ProjectDetail, type QueuedStart } from "./api";
-import { emitMockEvent, mockEcho, mockRunChecks, mockShipPromote, mockShipPush, registerMockAgent } from "./live";
+import {
+  emitMockEvent,
+  mockConversationMessages,
+  mockDropConversation,
+  mockEcho,
+  mockRunChecks,
+  mockShipAck,
+  mockShipPromote,
+  mockShipPush,
+  mockStashConversation,
+  refreshConversations,
+  registerMockAgent,
+  rememberConversation,
+} from "./live";
 import { MOCK_DIFF, mockId, mockReply } from "./mock";
-import { isAgentActive, useStore } from "./store";
+import { chatTitle, isAgentActive, useStore } from "./store";
 import type { Agent, ChatAttachment, ChatMessage, ShipState } from "./types";
 
 const get = () => useStore.getState();
 const isLive = () => get().mode === "live";
 
+/* ------------------------------ conversations ------------------------------ */
+
+/** Start a fresh chat. The conversation itself is created on the first message. */
+export function newChat() {
+  const prev = get().activeConversation;
+  if (!isLive() && prev) mockStashConversation(prev, get().chat);
+  get().set({ activeConversation: null, chat: [], chatPending: false, sidebarOpen: false });
+  rememberConversation(null);
+}
+
+export async function openConversation(id: string): Promise<void> {
+  const s = get();
+  if (s.activeConversation === id && s.chat.length) {
+    get().set({ sidebarOpen: false });
+    return;
+  }
+  if (!isLive() && s.activeConversation) mockStashConversation(s.activeConversation, s.chat);
+  const unread = { ...s.unread };
+  delete unread[id];
+  get().set({ activeConversation: id, chat: isLive() ? [] : mockConversationMessages(id), unread, chatPending: false, sidebarOpen: false });
+  rememberConversation(id);
+  if (!isLive()) return;
+  try {
+    const history = await api.chatHistory(id);
+    if (get().activeConversation !== id) return; // switched again meanwhile
+    get().set({ chat: [...history].sort((a, b) => (a.created_at < b.created_at ? -1 : 1)) });
+  } catch {
+    /* keep empty */
+  }
+}
+
+export async function renameConversation(id: string, title: string): Promise<void> {
+  const t = title.trim();
+  if (!t) return;
+  const before = get().conversations;
+  get().set({ conversations: before.map((c) => (c.id === id ? { ...c, title: t } : c)) });
+  if (!isLive()) return;
+  try {
+    await api.renameConversation(id, t);
+  } catch (err) {
+    get().set({ conversations: before });
+    throw err;
+  }
+}
+
+/** Only ever called from the user's confirm click in the history list. */
+export async function deleteConversation(id: string): Promise<void> {
+  const before = get().conversations;
+  get().set({ conversations: before.filter((c) => c.id !== id) });
+  if (get().activeConversation === id) newChat();
+  if (!isLive()) {
+    mockDropConversation(id);
+    return;
+  }
+  try {
+    await api.deleteConversation(id);
+  } catch (err) {
+    get().set({ conversations: before });
+    throw err;
+  }
+}
+
+/** The active conversation id, creating one first when this is a fresh "New chat". */
+async function ensureConversation(firstMessage: string): Promise<string> {
+  const active = get().activeConversation;
+  if (active) return active;
+  const now = new Date().toISOString();
+  let id = mockId("conv");
+  let title = chatTitle(firstMessage);
+  if (isLive()) {
+    try {
+      const c = await api.createConversation();
+      id = c.id;
+      title = c.title && c.title !== "New chat" ? c.title : title;
+    } catch {
+      id = "default"; // older server without /conversations
+    }
+  }
+  const conv = { id, title, created_at: now, updated_at: now, message_count: 0 };
+  get().set({ activeConversation: id, conversations: [conv, ...get().conversations.filter((c) => c.id !== id)] });
+  rememberConversation(id);
+  return id;
+}
+
 export async function sendChat(message: string, attachments: ChatAttachment[] = []): Promise<ChatMessage | null> {
   const now = Date.now();
+  const conversationId = await ensureConversation(message || "[image]");
   get().addChat({
     id: `local_${now}`,
-    conversation_id: "default",
+    conversation_id: conversationId,
     role: "user",
     content: message || (attachments.length ? "[image]" : ""),
     created_at: new Date(now).toISOString(),
@@ -28,19 +126,21 @@ export async function sendChat(message: string, attachments: ChatAttachment[] = 
   get().set({ chatPending: true });
   try {
     if (isLive()) {
-      const reply = await api.chat({ message, attachments, conversation_id: "default" });
+      const reply = await api.chat({ message, attachments, conversation_id: conversationId });
       get().addChat(reply);
+      void refreshConversations(); // picks up the server's title / counts
       return reply;
     }
     await new Promise((r) => setTimeout(r, 450 + Math.random() * 500));
     const { reply, agent } = mockReply(message, get().projects, attachments.length > 0, Date.now());
+    const mockMsg = { ...reply, conversation_id: conversationId };
     if (agent) registerMockAgent(agent);
-    get().addChat(reply);
-    return reply;
+    get().addChat(mockMsg);
+    return mockMsg;
   } catch (err) {
     const msg: ChatMessage = {
       id: mockId("err"),
-      conversation_id: "default",
+      conversation_id: conversationId,
       role: "system",
       content: `Request failed: ${err instanceof Error ? err.message : String(err)}`,
       created_at: new Date().toISOString(),
@@ -259,4 +359,33 @@ export async function setDevServerRunning(id: string, running: boolean): Promise
   }
   await new Promise((r) => setTimeout(r, running ? 900 : 300));
   get().setDevServer(id, running ? { running: true, url: "http://localhost:3000", pid: 51234, managed: true } : { running: false, url: null, pid: null, managed: false });
+}
+
+/* ------------------------------ "Task done" ------------------------------ */
+
+/**
+ * Open a URL in a new tab. Call this synchronously from a click handler only —
+ * TanayOS never opens windows on its own (and popup blockers would stop it anyway).
+ */
+export function openUrl(url: string | null | undefined): void {
+  if (!url) return;
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** Clear a project's "Task done" notice (optimistic; the server's answer wins). */
+export async function ackShip(id: string): Promise<void> {
+  const cur = get().ships[id];
+  if (!cur?.ready_notice) return;
+  // keep updated_at so the server's (newer) state is never rejected as out-of-order
+  get().upsertShip({ ...cur, ready_notice: false });
+  if (!isLive()) {
+    mockShipAck(id);
+    return;
+  }
+  try {
+    const state = await api.shipAck(id);
+    if (state && typeof state === "object" && "stage" in state) get().upsertShip(state);
+  } catch {
+    /* older server without /ship/ack: the local dismissal is enough */
+  }
 }

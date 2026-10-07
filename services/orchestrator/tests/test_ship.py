@@ -151,7 +151,12 @@ def test_full_flow_pull_checks_server_push_promote(sclient, ship_env):
     assert steps["true"]["status"] == "ok"
     assert steps["dev server"]["status"] == "ok", steps["dev server"]
     url = f"http://localhost:{ship_env['port']}"
-    assert st["local_url"] == url and sclient.opened == [url]
+    assert st["local_url"] == url and sclient.opened == []  # never auto-opens
+    assert st["ready_notice"] is True
+    acts = sclient.get("/api/activity", params={"limit": 500, "project_id": "shipdemo"}).json()
+    assert any(e["type"] == "server.started" and e["data"]["url"] == url for e in acts)
+    st = sclient.post("/api/projects/shipdemo/ship/ack").json()
+    assert st["ready_notice"] is False and ship(sclient)["ready_notice"] is False
     assert st["commits_ahead"] == 1 and st["can_push"] is True and st["can_promote"] is False
 
     # the agent ran in the folder itself, with the in-place workspace note

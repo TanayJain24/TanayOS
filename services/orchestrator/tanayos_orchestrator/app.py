@@ -24,6 +24,7 @@ from tanayos_core.models import (
     ProjectStatus,
     Task,
     UsageRecord,
+    new_id,
 )
 
 from . import fallbacks
@@ -373,6 +374,13 @@ class ReportCheckBody(BaseModel):
     checked: bool = True
 
 
+@app.post("/api/projects/{project_id}/ship/ack")
+async def ship_ack(project_id: str, request: Request) -> dict[str, Any]:
+    """Clear `ready_notice` (the user clicked "Open localhost" or dismissed the notice)."""
+    orch = O(request)
+    return (await orch.ship.ack(_cfg_or_404(orch, project_id))).model_dump(mode="json")
+
+
 @app.post("/api/projects/{project_id}/ship/report/check")
 async def ship_report_check(project_id: str, body: ReportCheckBody, request: Request) -> dict[str, Any]:
     """Tick/untick a report item while verifying (persisted; publishes ship.updated)."""
@@ -387,8 +395,12 @@ async def dev_server_status(project_id: str, request: Request) -> dict[str, Any]
     return await asyncio.to_thread(orch.devservers.status, _cfg_or_404(orch, project_id))
 
 
+class DevServerStartBody(BaseModel):
+    open: bool = False  # open the browser once it's ready (only on an explicit request)
+
+
 @app.post("/api/projects/{project_id}/dev-server/start")
-async def dev_server_start(project_id: str, request: Request) -> dict[str, Any]:
+async def dev_server_start(project_id: str, request: Request, body: DevServerStartBody | None = None) -> dict[str, Any]:
     orch = O(request)
     cfg = _cfg_or_404(orch, project_id)
     try:
@@ -396,12 +408,13 @@ async def dev_server_start(project_id: str, request: Request) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(409, str(exc))
 
-    async def open_when_ready() -> None:
-        ok, _ = await orch.devservers.wait_ready(cfg, orch.ship.server_timeout_s)
-        if ok and info.get("url"):
-            orch.devservers.open_url(info["url"])
+    if body is not None and body.open:
+        async def open_when_ready() -> None:
+            ok, _ = await orch.devservers.wait_ready(cfg, orch.ship.server_timeout_s)
+            if ok and info.get("url"):
+                orch.devservers.open_url(info["url"])
 
-    orch.ship._spawn(open_when_ready())
+        orch.ship._spawn(open_when_ready())
     return info
 
 
@@ -423,6 +436,54 @@ async def chat(req: ChatRequest, request: Request):
 @app.get("/api/chat/history", response_model=list[ChatMessage])
 async def chat_history(request: Request, conversation_id: str = "default", limit: int = Query(100, ge=1, le=1000)):
     return O(request).db.chat_history(conversation_id, limit)
+
+
+# ------------------------------------------------------------------ conversations
+
+class ConversationCreateBody(BaseModel):
+    title: str | None = None
+
+
+class ConversationPatchBody(BaseModel):
+    title: str
+
+
+@app.get("/api/conversations")
+async def conversations_list(request: Request, limit: int = Query(200, ge=1, le=1000)) -> list[dict[str, Any]]:
+    """[{id, title, created_at, updated_at, message_count}], most recently updated first."""
+    return O(request).db.list_conversations(limit)
+
+
+@app.post("/api/conversations")
+async def conversations_create(request: Request, body: ConversationCreateBody | None = None) -> dict[str, Any]:
+    title = ((body.title if body else None) or "").strip() or "New chat"
+    return O(request).db.create_conversation(new_id("conv"), title[:120])
+
+
+@app.get("/api/conversations/{conversation_id}")
+async def conversations_get(conversation_id: str, request: Request) -> dict[str, Any]:
+    conv = O(request).db.get_conversation(conversation_id)
+    if conv is None:
+        raise HTTPException(404, f"conversation {conversation_id!r} not found")
+    return conv
+
+
+@app.patch("/api/conversations/{conversation_id}")
+async def conversations_patch(conversation_id: str, body: ConversationPatchBody, request: Request) -> dict[str, Any]:
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(422, "title must not be empty")
+    conv = O(request).db.rename_conversation(conversation_id, title[:120])
+    if conv is None:
+        raise HTTPException(404, f"conversation {conversation_id!r} not found")
+    return conv
+
+
+@app.delete("/api/conversations/{conversation_id}")
+async def conversations_delete(conversation_id: str, request: Request) -> dict[str, Any]:
+    if not O(request).db.delete_conversation(conversation_id):
+        raise HTTPException(404, f"conversation {conversation_id!r} not found")
+    return {"deleted": conversation_id}
 
 
 # ------------------------------------------------------------------ models & usage

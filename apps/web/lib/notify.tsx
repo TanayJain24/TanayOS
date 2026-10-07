@@ -51,11 +51,13 @@ export function notifyShipStage(ship: ShipState, projectName: string, config?: S
   let body: string;
   let Icon = Rocket;
   if (ship.stage === "ready_to_push") {
+    // the persistent "Task done" card (components/shell/task-done.tsx) covers this one
+    if (ship.ready_notice) return;
     color = "#4ade80";
     title = "Ready to push";
     const target = ship.current_branch ?? config?.branch ?? ship.branch ?? "remote";
     body = ship.local_url
-      ? `${projectName} is ready — ${hostOf(ship.local_url)} opened. Review, then push to ${target}.`
+      ? `${projectName} is running on ${hostOf(ship.local_url)}. Review, then push to ${target}.`
       : `${projectName} passed checks. Review the diff, then push to ${target}.`;
   } else if (ship.stage === "checks_failed") {
     color = "#fb923c";

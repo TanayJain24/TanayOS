@@ -18,7 +18,7 @@ import {
   TriangleAlert,
   Upload,
 } from "lucide-react";
-import { loadDevServer, loadShip, promoteShip, pushShip, rerunShipChecks, setDevServerRunning } from "@/lib/actions";
+import { ackShip, loadDevServer, loadShip, openUrl, promoteShip, pushShip, rerunShipChecks, setDevServerRunning } from "@/lib/actions";
 import { duration } from "@/lib/format";
 import { notifyError } from "@/lib/notify";
 import { SHIP_STAGE, effectiveShipConfig, hasShipWorkflow, hostOf } from "@/lib/ship";
@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Dot } from "@/components/common/status";
+import { TaskDoneBadge } from "@/components/shell/task-done";
 import { reportCounts } from "@/lib/progress";
 import { PreexistingCallout, ReportCompactLine, ReportReview, VerifyChecklist, VerifyDialog, shipLinks } from "./ship-report";
 
@@ -94,16 +95,22 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
   const preexisting = ship.stage !== "idle" ? (ship.preexisting_changes ?? []) : [];
   const localReady =
     !!ship.local_url && ["ready_to_push", "pushing", "pushed", "promoting", "promoted", "checks_failed"].includes(ship.stage);
+  const taskDone = !!ship.ready_notice;
+  // Opening is always the user's click (window.open inside the handler); it also acknowledges "Task done".
+  const openLocal = () => {
+    openUrl(ship.local_url);
+    void ackShip(projectId);
+  };
 
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
-      {ship.local_url && (
+      {ship.local_url && !(taskDone && !compact) && (
         <Button
           size="sm"
-          variant={localReady ? "default" : "outline"}
-          className={localReady ? "bg-[#4ade80] text-black hover:bg-[#4ade80]/85" : undefined}
-          render={<a href={ship.local_url} target="_blank" rel="noreferrer" />}
-          nativeButton={false}
+          variant={localReady || taskDone ? "default" : "outline"}
+          className={localReady || taskDone ? "bg-[#4ade80] text-black hover:bg-[#4ade80]/85" : undefined}
+          onClick={openLocal}
+          title={ship.local_url}
         >
           <ExternalLink /> Open {hostOf(ship.local_url)}
         </Button>
@@ -196,6 +203,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
         <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="label">ship</span>
           <StagePill stage={ship.stage} />
+          {taskDone && <TaskDoneBadge />}
           <span className="min-w-0 flex-1 truncate text-xs text-white/45">{hint}</span>
           <Link href={`/projects/${projectId}`} className="inline-flex items-center gap-1 text-[11px] text-white/50 hover:text-white/85">
             Ship status <ArrowRight className="size-3" />
@@ -225,14 +233,27 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
   return (
     <section
       className={cn("panel overflow-hidden", className)}
-      style={{ borderColor: ship.stage === "ready_to_push" ? "#4ade8040" : ship.stage === "checks_failed" ? "#fb923c40" : undefined }}
+      style={{ borderColor: taskDone ? "#4ade8070" : ship.stage === "ready_to_push" ? "#4ade8040" : ship.stage === "checks_failed" ? "#fb923c40" : undefined }}
     >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.05] p-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="label">Ship{config?.branch ? ` · ${config.branch}` : ""}</h2>
             <StagePill stage={ship.stage} />
+            {taskDone && <TaskDoneBadge />}
           </div>
+          {taskDone && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {ship.local_url && (
+                <Button size="sm" className="bg-[#4ade80] text-black hover:bg-[#4ade80]/85" onClick={openLocal} title={ship.local_url}>
+                  <ExternalLink /> Open {hostOf(ship.local_url)}
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" className="text-white/50" onClick={() => void ackShip(projectId)}>
+                Dismiss
+              </Button>
+            </div>
+          )}
           <p className="mt-1.5 text-sm text-white/55">{hint}</p>
           <div className="mt-1.5">{showPush && <CommitsLine ship={ship} branch={branch} />}</div>
         </div>
@@ -435,6 +456,11 @@ function DevServer({
           <span className="text-white/35">stopped</span>
         )}
       </span>
+      {running && status?.url && (
+        <Button size="xs" variant="ghost" className="text-[#86efac]" onClick={() => openUrl(status.url)} title={status.url}>
+          <ExternalLink /> Open
+        </Button>
+      )}
       <Button
         size="xs"
         variant="ghost"

@@ -17,13 +17,15 @@ export interface NodeState {
   ship?: ShipStage;
   /** "pushed" only needs attention when there's a promote step still to do */
   canPromote?: boolean;
+  /** An agent run finished and the "Task done" notice hasn't been acknowledged yet. */
+  done?: boolean;
   /** Progress of the project's running agent (TodoWrite plan / subagents), when known. */
   progress?: AgentProgress | null;
   /** 0–100, null = no plan yet (ring keeps spinning). */
   percent?: number | null;
 }
 
-const monogram = (name: string) => {
+export const monogram = (name: string) => {
   const words = name.split(/\s+/).filter(Boolean);
   return words.length > 1 ? (words[0][0] + words[1][0]).toUpperCase() : name.slice(0, 2);
 };
@@ -132,7 +134,14 @@ export function ProjectNode({
             {state.agents}
           </span>
         )}
-        {state.ship && SHIP_ATTENTION[state.ship] && (state.ship !== "pushed" || state.canPromote) && (
+        {state.done ? (
+          <span
+            className="absolute top-0 left-1/2 z-10 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-0.5 rounded-full border border-[#07080b] bg-[#4ade80] px-1.5 py-px font-mono text-[9px] leading-tight font-medium whitespace-nowrap text-black"
+            style={{ boxShadow: "0 0 12px -2px #4ade80" }}
+          >
+            ✓ done
+          </span>
+        ) : state.ship && SHIP_ATTENTION[state.ship] && (state.ship !== "pushed" || state.canPromote) && (
           <span
             className="absolute top-0 left-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#07080b] px-1.5 py-px font-mono text-[9px] leading-tight font-medium whitespace-nowrap text-black"
             style={{ background: SHIP_STAGE[state.ship].color, boxShadow: `0 0 12px -2px ${SHIP_STAGE[state.ship].color}` }}

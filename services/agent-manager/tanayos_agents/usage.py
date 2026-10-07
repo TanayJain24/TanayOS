@@ -26,13 +26,16 @@ MAX_AGE = timedelta(days=7)
 ACTIVE_SESSION = timedelta(minutes=10)
 
 
+ALERT_HIGH = 80.0  # user asked for alerts at 80% and 90% only
+ALERT_CRITICAL = 90.0
+REARM_BELOW = 75.0  # hysteresis: a window must drop under this before the same alert can fire again
+
+
 def level_for(percent: float) -> str:
-    if percent >= 95:
+    if percent >= ALERT_CRITICAL:
         return "critical"
-    if percent >= 80:
+    if percent >= ALERT_HIGH:
         return "high"
-    if percent >= 60:
-        return "warn"
     return "ok"
 
 
@@ -211,7 +214,15 @@ class ClaudeUsageMonitorImpl:
                 self.project_paths.append((pid, str(Path(ppath).expanduser())))
         self.notifier = notifier or macos_notify
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        # Which alert level each window has already sent; persisted so restarts don't re-alert.
+        sp = _setting(settings, "alert_state_path", "TANAYOS_USAGE_ALERT_STATE", "")
+        self.alert_state_path = Path(sp).expanduser() if sp else None
         self._notified: dict[str, str] = {"5h": "ok", "7d": "ok"}
+        if self.alert_state_path and self.alert_state_path.is_file():
+            try:
+                self._notified.update(json.loads(self.alert_state_path.read_text()))
+            except (ValueError, OSError):
+                pass
 
     def _project_key(self, cwd: str) -> str:
         for pid, ppath in self.project_paths:
@@ -266,15 +277,25 @@ class ClaudeUsageMonitorImpl:
         """Return warnings for upward level crossings; each level fires once per window until the
         level drops again."""
         out = []
+        before = dict(self._notified)
         for w in snap.windows:
             prev = self._notified.get(w.window, "ok")
+            if w.percent < REARM_BELOW:
+                self._notified[w.window] = "ok"  # re-arm only after a real drop
+                continue
             if LEVEL_RANK[w.level] > LEVEL_RANK[prev]:
                 out.append({"level": w.level, "window": w.window, "percent": w.percent,
                             "message": (f"Claude Code usage {w.percent:.0f}% of your {w.window} estimate "
                                         f"({w.weighted_tokens:,}/{w.limit:,} weighted tokens)"
                                         + (f"; window resets ~{w.resets_at:%H:%M} UTC" if w.resets_at and w.window == "5h" else "")
                                         + ". Limits are self-calibrated estimates.")})
-            self._notified[w.window] = w.level  # drops reset, rises record
+                self._notified[w.window] = w.level  # rises record; small dips don't re-arm
+        if self._notified != before and self.alert_state_path:
+            try:
+                self.alert_state_path.parent.mkdir(parents=True, exist_ok=True)
+                self.alert_state_path.write_text(json.dumps(self._notified))
+            except OSError:
+                pass
         return out
 
     async def tick(self, bus: EventBus) -> ClaudeUsageSnapshot:

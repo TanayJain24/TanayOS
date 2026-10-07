@@ -33,7 +33,7 @@ from tanayos_core.models import (
 )
 
 from . import report as rpt
-from .devserver import DevServerManager
+from .devserver import DevServerManager, port_listening
 
 if TYPE_CHECKING:
     from .state import Orchestrator
@@ -415,6 +415,7 @@ class ShipService:
         st.report = None
         st.links = []
         st.local_url = None
+        st.ready_notice = False
         st.preexisting_changes = []
         p.head_before = None
         err = await self._preflight(cfg)
@@ -606,7 +607,11 @@ class ShipService:
     async def _chat(self, pid: str, content: str) -> None:
         """Assistant chat message (persisted like chat replies, published as chat.message)."""
         st = self._projects[pid].state
-        m = ChatMessage(role="assistant", content=content, provider="system")
+        try:  # the conversation that started this run; else the most recently active one
+            conv = self.orch.db.origin_conversation(st.agent_id, st.task_id) or "default"
+        except Exception:
+            conv = "default"
+        m = ChatMessage(conversation_id=conv, role="assistant", content=content, provider="system")
         try:
             self.orch.db.save_chat(m)
         except Exception as exc:
@@ -669,14 +674,20 @@ class ShipService:
             step = self._begin(st, "dev server", f"ensuring {self.devservers.url_of(cfg)} is up")
             await self._changed(pid)
             try:
+                port = self.devservers.port_of(cfg)
+                was_running = self.devservers._alive(cfg.id) is not None or (
+                    bool(port) and await asyncio.to_thread(port_listening, port))
                 info = await self.devservers.start(cfg)
                 ok, detail = await self.devservers.wait_ready(cfg, self.server_timeout_s)
                 if ok:
                     url = self.devservers.url_of(cfg)
                     st.local_url = url
-                    self.devservers.open_url(url)
-                    who = "started by TanayOS" if info.get("managed") else "already running"
-                    self._end(step, "ok", f"{detail} ({who}); opened {url}")
+                    # No browser auto-open: the UI shows a "Task done — Open localhost" notice (ready_notice).
+                    who = "started by TanayOS" if info.get("managed") and not was_running else "already running"
+                    self._end(step, "ok", f"{detail} ({who}); ready at {url}")
+                    if not was_running:
+                        await self.orch.bus.publish(Event(type="server.started", project_id=pid, agent_id=st.agent_id,
+                                                          task_id=st.task_id, data={**info, "url": url}))
                 else:
                     self._end(step, "failed", detail)
             except Exception as exc:
@@ -693,10 +704,19 @@ class ShipService:
             st.steps.append(ShipStep(name="commits", status="ok", started_at=now(), finished_at=now(),
                                      detail=f"nothing to push: `{st.current_branch}` matches origin {note}".strip()))
         st.links = rpt.build_links(cfg, st.local_url)
+        st.ready_notice = bool(st.local_url)
         await self._changed(pid)
         if st.report is not None:
             await self._chat(pid, rpt.ready_message(cfg, st))
         await self.drain(cfg)
+
+    async def ack(self, cfg: ProjectConfig) -> ShipState:
+        """The user saw/dismissed the "Task done — Open localhost" notice."""
+        st = self.state(cfg)
+        if st.ready_notice:
+            st.ready_notice = False
+            await self._changed(cfg.id)
+        return st
 
     # ------------------------------------------------------------------ push / promote (user click only)
     async def push(self, cfg: ProjectConfig, *, confirm: bool) -> ShipState:

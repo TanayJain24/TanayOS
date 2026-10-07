@@ -60,7 +60,8 @@ def match_project(message: str, projects: list[ProjectConfig]) -> str | None:
 class FallbackRouter:
     name = "fallback:keywords"
 
-    async def route(self, message: str, projects: list[ProjectConfig], *, has_image: bool = False) -> RouterDecision:
+    async def route(self, message: str, projects: list[ProjectConfig], *, has_image: bool = False,
+                    history: list[tuple[str, str]] | None = None) -> RouterDecision:
         project = match_project(message, projects)
         skills: list[str] = []
         if project:

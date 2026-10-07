@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 from datetime import datetime, timezone
@@ -24,6 +25,16 @@ from .db import start_of_today_utc
 from .state import Orchestrator
 
 log = logging.getLogger("tanayos.chat")
+
+try:  # deterministic follow-up / change-request rules live with the router; optional like the router itself
+    from tanayos_router import rules as _rules
+except ImportError:  # pragma: no cover
+    _rules = None
+
+HISTORY_LOAD = 10  # recent messages loaded for follow-up resolution (the LLM router gets ROUTER_HISTORY_MESSAGES of them)
+PLAN_HEADER = "## Plan discussed in chat (use as guidance, verify against the real code)"
+PLAN_MAX_CHARS = 4000
+_ACTIVE = ("QUEUED", "STARTING", "RUNNING", "WAITING")
 
 HELP = """**Commands**
 - `/projects` — projects with git + activity
@@ -126,8 +137,14 @@ async def fmt_usage(orch: Orchestrator) -> str:
     if snap.active_sessions:
         lines.append(f"\nActive Claude sessions: {snap.active_sessions}")
     if snap.by_project:
-        top = sorted(snap.by_project.items(), key=lambda kv: kv[1], reverse=True)[:5]
-        lines.append("\n5h by project: " + ", ".join(f"{k}: {fmt_number(v)}" for k, v in top))
+        # Known projects by name; any other folder (keys are raw cwd paths) is summed into "other".
+        names = {c.id: c.name for c in orch.project_configs()}
+        grouped: dict[str, int] = {}
+        for k, v in snap.by_project.items():
+            label = names.get(k, "other")
+            grouped[label] = grouped.get(label, 0) + v
+        top = sorted(grouped.items(), key=lambda kv: kv[1], reverse=True)[:6]
+        lines.append("\n5h by project: " + ", ".join(f"{k} {fmt_number(v)}" for k, v in top))
     if orch.components.get("usage_monitor") == "fallback":
         lines.append("\n_Usage monitor not loaded (`tanayos_agents` missing) — numbers are empty._")
 
@@ -230,6 +247,32 @@ def project_summary(orch: Orchestrator, decision: RouterDecision) -> str:
     return "Projects: " + "; ".join(f"{c.name} ({c.id}): {c.description}" for c in cfgs)
 
 
+_TITLE_POLITE = re.compile(
+    r"^\s*(?:(?:hey|hi|hello|ok|okay|yo|so|alright)\b[\s,!.]*)?"
+    r"(?:(?:please|pls|plz|kindly|can you|could you|would you|will you|can u|could u|would u|"
+    r"i need you to|i want you to|i'd like you to|go ahead and|quickly|just)\b[\s,]*)*",
+    re.IGNORECASE,
+)
+
+
+def conversation_title(message: str, max_words: int = 6, max_len: int = 48) -> str:
+    """Deterministic chat title from the first user message: "can you fix the login bug in pantheon?" ->
+    "Fix the login bug in pantheon"."""
+    t = (message or "").replace("’", "'").strip()
+    t = next((ln for ln in t.splitlines() if ln.strip()), "")
+    t = re.sub(r"^/(\w+)\s*", lambda m: m.group(1) + " ", t)  # "/start x fix" -> "start x fix"
+    t = _TITLE_POLITE.sub("", t, count=1)
+    t = re.sub(r"\s+", " ", t).strip()
+    words = t.split(" ")
+    t = " ".join(words[:max_words])
+    if len(t) > max_len:
+        t = t[:max_len].rsplit(" ", 1)[0] or t[:max_len]
+    t = t.strip(" .,!?;:-—'\"")
+    if not t:
+        return "New chat"
+    return t[:1].upper() + t[1:]
+
+
 # ---------------------------------------------------------------- handlers
 
 class ChatService:
@@ -249,6 +292,11 @@ class ChatService:
             reply, decision = self._reply(req, f"Something went wrong handling that: `{exc!r}`"), None
         if decision is not None:
             user.route = decision
+        try:
+            if req.message.strip() and not self.orch.db.chat_history(req.conversation_id, limit=1):
+                self.orch.db.auto_title_conversation(req.conversation_id, conversation_title(req.message))
+        except Exception as exc:
+            log.error("could not title conversation: %r", exc)
         self.orch.db.save_chat(user)
         self.orch.db.save_chat(reply)
         for m in (user, reply):
@@ -269,14 +317,29 @@ class ChatService:
         orch = self.orch
         projects = orch.project_configs()
         has_image = bool(req.attachments)
+        history = self._recent(req.conversation_id)
+
+        # "yes" / "implement that" / "no no that's for tanayos": resolve against the previous request
+        if not has_image:
+            try:
+                handled = await self._followup(req, projects, history)
+            except Exception:
+                log.exception("follow-up resolution failed; routing normally")
+                handled = None
+            if handled is not None:
+                return handled
+
         try:
-            decision = await orch.router.route(req.message, projects, has_image=has_image)
+            decision = await self._route(req.message, projects, has_image, history)
         except Exception as exc:
             log.error("router failed (%r); using keyword fallback", exc)
             decision = await fallbacks.FallbackRouter().route(req.message, projects, has_image=has_image)
             decision.reason = f"router error, keyword fallback: {decision.reason}"
         if has_image and decision.intent != "image_question":
             decision.intent = "image_question"
+        elif _rules is not None:
+            # never answer a change request about a project with a local-model "plan"
+            decision = _rules.enforce_change_requests(decision, req.message, projects)
 
         intent = decision.intent
         if intent == "system_query":
@@ -291,8 +354,172 @@ class ChatService:
                 return handled, decision
         return await self.answer(req, decision), decision
 
+    # ---- history / follow-ups
+    def _recent(self, conversation_id: str) -> list[ChatMessage]:
+        try:
+            return [m for m in self.orch.db.chat_history(conversation_id, limit=HISTORY_LOAD)
+                    if m.role in ("user", "assistant")]
+        except Exception as exc:
+            log.error("could not load chat history: %r", exc)
+            return []
+
+    async def _route(self, message: str, projects: list[ProjectConfig], has_image: bool,
+                     history: list[ChatMessage]) -> RouterDecision:
+        router = self.orch.router
+        try:
+            accepts_history = "history" in inspect.signature(router.route).parameters
+        except (TypeError, ValueError):
+            accepts_history = False
+        if accepts_history and history:
+            turns = [(m.role, m.content) for m in history]
+            return await router.route(message, projects, has_image=has_image, history=turns)
+        return await router.route(message, projects, has_image=has_image)
+
+    def _agent_project(self, agent_id: str | None) -> str | None:
+        if not agent_id:
+            return None
+        try:
+            a = self.orch.get_agent(agent_id)
+        except Exception:
+            a = None
+        return a.project_id if a else None
+
+    def _agent_active(self, agent_id: str | None) -> bool:
+        try:
+            a = self.orch.get_agent(agent_id)
+        except Exception:
+            return False
+        return a is not None and a.status.value in _ACTIVE
+
+    def _open_task_for(self, cfg: ProjectConfig, request: str) -> Task | None:
+        want = request.strip()
+        if not want:
+            return None
+        for t in self.orch.db.list_tasks(project_id=cfg.id, status="TODO,IN_PROGRESS,BLOCKED,WAITING", limit=50):
+            if (t.description or "").strip().startswith(want):
+                return t
+        return None
+
+    async def _followup(
+        self, req: ChatRequest, projects: list[ProjectConfig], history: list[ChatMessage]
+    ) -> tuple[ChatMessage, RouterDecision] | None:
+        """Deterministic follow-ups. Returns None to route the message normally."""
+        if _rules is None or not history:
+            return None
+        fu = _rules.detect_followup(req.message, projects)
+        if fu is None:
+            return None
+
+        # most recent substantive user request (not a slash command, not itself a follow-up)
+        prev_i: int | None = None
+        for i in range(len(history) - 1, -1, -1):
+            m = history[i]
+            if m.role != "user" or m.content.lstrip().startswith("/"):
+                continue
+            if _rules.detect_followup(m.content, projects) is not None:
+                continue
+            prev_i = i
+            break
+        prev = history[prev_i] if prev_i is not None else None
+        after = history[prev_i + 1:] if prev_i is not None else history
+        replies = [m for m in after if m.role == "assistant"]
+
+        # the button the user is answering: latest suggestion not superseded by a launch
+        sugg: ChatMessage | None = None
+        for m in reversed(replies):
+            if m.agent_id:
+                break
+            if m.suggested_command:
+                sugg = m
+                break
+        sugg_pid = None
+        if sugg is not None:
+            sm = re.match(r"^\s*/start\s+(\S+)", sugg.suggested_command or "")
+            sp = self.orch.resolve_project(sm.group(1)) if sm else None
+            sugg_pid = sp.id if sp else None
+
+        prev_route = prev.route if prev is not None else None
+        prev_pid = prev_route.project if prev_route else None
+        if prev is not None and prev_pid is None:
+            bp = _rules.best_project(prev.content, projects)
+            prev_pid = bp.id if bp else None
+        launched_pid = next((self._agent_project(m.agent_id) for m in reversed(replies) if m.agent_id), None)
+
+        pid = (fu.project.id if fu.project else None) or prev_pid or sugg_pid or launched_pid
+        cfg = self.orch.project_config(pid) if pid else None
+        if cfg is None:
+            return None  # nothing to resolve against; the LLM router (with history) gets it
+
+        # 1. a pending "Start Claude on X" button for the same project -> same as clicking it
+        if sugg is not None and fu.kind != "same_for" and (fu.project is None or sugg_pid in (None, cfg.id)):
+            sm = SLASH.match(sugg.suggested_command or "")
+            if sm and sm.group(1).lower() == "start":
+                parts = sm.group(2).strip().split(None, 1)
+                scfg = self.orch.resolve_project(parts[0]) if parts else None
+                if scfg is not None and len(parts) == 2:
+                    d = _rules.make_decision(
+                        "coding_task", project=scfg, message=parts[1], confidence=0.95, decided_by="rules",
+                        reason="follow-up: ran the suggested command",
+                    )
+                    return await self._launch(req, scfg, parts[1], d.task_title, d.skills or scfg.skills, d), d
+            elif sm:
+                return await self.slash(req, sm.group(1).lower(), sm.group(2).strip()), None
+
+        if prev is None:
+            return None
+        if prev_route is not None and prev_route.intent in ("system_query", "usage_query", "command"):
+            return None  # "yes" after a status question isn't a coding request
+        if fu.kind == "affirm":
+            change_like = (prev_route is not None and prev_route.intent in ("coding_task", "file_organization")) \
+                or _rules.is_change_request(prev.content, code_nouns=True)
+            if not change_like:
+                return None
+
+        # 2. already running / queued for this request + project -> don't start a duplicate
+        dup = self._open_task_for(cfg, prev.content)
+        if dup is not None:
+            d = _rules.make_decision("coding_task", project=cfg, message=prev.content, confidence=0.9,
+                                     decided_by="rules", reason="follow-up to previous request (already started)")
+            state = "in progress" if dup.status.value == "IN_PROGRESS" else dup.status.value.lower().replace("_", " ")
+            agent = f", agent `{dup.assigned_agent}`" if dup.assigned_agent else ""
+            return self._reply(
+                req, f"Already on it: task **{dup.title}** (`{dup.id}`{agent}) on **{cfg.name}** is {state}. "
+                     "Follow it in the terminal panel.",
+                route=d, agent_id=dup.assigned_agent,
+            ), d
+
+        # 3. start Claude on the previous request (+ the plan the local model wrote, + this message)
+        plan = None
+        for m in reversed(replies):
+            r = m.route
+            local = (r is not None and r.agent == "local") or (m.provider or "").startswith("ollama")
+            if local and r is not None and r.project == cfg.id and m.content.strip() \
+                    and not (m.provider or "").startswith(("system", "error")):
+                plan = m.content.strip()
+                break
+        prompt = prev.content.strip()
+        if plan:
+            if len(plan) > PLAN_MAX_CHARS:
+                plan = plan[:PLAN_MAX_CHARS].rstrip() + "\n…"
+            prompt += f"\n\n{PLAN_HEADER}\n{plan}"
+        prompt += f"\n\nFollow-up from user: {req.message.strip()}"
+        title_cfg = self.orch.project_config(prev_pid) if prev_pid else cfg
+        d = _rules.make_decision(
+            "coding_task", project=cfg, message=prev.content + "\n" + req.message, confidence=0.9,
+            decided_by="rules", reason="follow-up to previous request",
+            task_title=_rules.clean_title(prev.content, title_cfg),
+        )
+        reply = await self.coding_task(req, d, prompt=prompt)
+        if fu.kind == "correction":
+            wrong = [m.agent_id for m in replies
+                     if m.agent_id and self._agent_project(m.agent_id) not in (None, cfg.id) and self._agent_active(m.agent_id)]
+            if wrong:
+                reply.content += "\n\nThe earlier agent " + ", ".join(f"`{a}`" for a in wrong) + \
+                    " is still running on the other project. Stop it with `/stop <agent-id>` if it shouldn't."
+        return reply, d
+
     # ---- intents
-    async def coding_task(self, req: ChatRequest, decision: RouterDecision) -> ChatMessage:
+    async def coding_task(self, req: ChatRequest, decision: RouterDecision, *, prompt: str | None = None) -> ChatMessage:
         orch = self.orch
         cfg = orch.project_config(decision.project) if decision.project else None
         if cfg is None:
@@ -303,7 +530,8 @@ class ChatService:
                 f"Say it again with a project name, or use `/start <project> <prompt>`. Projects: {names}",
                 route=decision,
             )
-        start_cmd = f"/start {cfg.id} {req.message.strip()}"
+        prompt = (prompt or req.message).strip()
+        start_cmd = f"/start {cfg.id} {prompt}"
         if decision.risk.value == "high":
             # Deletes, prod pushes, credentials: never launch from free text. An explicit /start is the confirmation.
             return self._reply(
@@ -316,11 +544,11 @@ class ChatService:
             # Only clear-cut coding requests start on their own; guesses ("X looks weird") ask first.
             return self._reply(
                 req,
-                f"Sounds like a coding task for **{cfg.name}**: _{decision.task_title or req.message.strip()}_. "
+                f"Sounds like a coding task for **{cfg.name}**: _{decision.task_title or prompt}_. "
                 f"Start Claude on it?",
                 route=decision, suggested_command=start_cmd, suggested_label=f"Start Claude on {cfg.name}",
             )
-        return await self._launch(req, cfg, req.message, decision.task_title, decision.skills or cfg.skills, decision)
+        return await self._launch(req, cfg, prompt, decision.task_title, decision.skills or cfg.skills, decision)
 
     async def _launch(
         self, req: ChatRequest, cfg: ProjectConfig, prompt: str, title: str | None, skills: list[str],
@@ -331,6 +559,7 @@ class ChatService:
             title = prompt.strip().splitlines()[0] if prompt.strip() else "Task"
         title = title[:120]
         task = await orch.create_task(Task(project_id=cfg.id, title=title, description=prompt))
+        orch.db.set_origin(task.id, req.conversation_id)  # unprompted updates about it go to this chat
         if not cfg.ship.use_worktree:
             return await self._launch_in_place(req, cfg, prompt, task, skills, decision)
         try:
@@ -348,6 +577,7 @@ class ChatService:
             return self._reply(
                 req, f"Created task `{task.id}` but starting the agent failed: `{exc!r}`", route=decision
             )
+        orch.db.set_origin(agent.id, req.conversation_id)
         where = f" on branch `{agent.git_branch}`" if agent.git_branch else ""
         return self._reply(
             req,
@@ -370,8 +600,10 @@ class ChatService:
             return self._reply(req, f"Created task `{task.id}` but starting the agent failed: `{exc!r}`", route=decision)
         after = ("When it finishes I'll run the checks"
                  + (f" ({', '.join(f'`{c}`' for c in cfg.ship.checks)})" if cfg.ship.checks else "")
-                 + (", start the local dev server and open it" if cfg.ship.open_local_after else "")
+                 + (", start the local dev server" if cfg.ship.open_local_after else "")
                  + ". Nothing gets pushed until you click Push.")
+        if res.agent is not None:
+            self.orch.db.set_origin(res.agent.id, req.conversation_id)
         if res.status == "started" and res.agent is not None:
             return self._reply(
                 req,
