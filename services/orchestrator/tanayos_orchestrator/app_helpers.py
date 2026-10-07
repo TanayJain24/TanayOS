@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
-from tanayos_core.models import ModelInfo
+from tanayos_core.models import ModelInfo, ProjectConfig
 
 from .db import days_ago, start_of_today_utc
 from .state import Orchestrator
@@ -84,3 +85,53 @@ def usage_summary(orch: Orchestrator, days: float = 1.0, limit: int = 500) -> di
         "by_project": by_project,
         "records": [r.model_dump(mode="json") for r in records[:limit]],
     }
+
+
+# ------------------------------------------------------------------ review match (Chrome side panel)
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"}
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def normalize_origin(url: str | None) -> tuple[str, str, int] | None:
+    """URL -> (scheme, host, port); path/query/hash ignored, localhost == 127.0.0.1, default ports filled in."""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = ("http://" if raw.split("/")[0].split(":")[0].lower() in _LOCAL_HOSTS else "https://") + raw
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host or scheme not in _DEFAULT_PORTS:
+        return None
+    if host in _LOCAL_HOSTS:
+        host = "localhost"
+    return scheme, host, port or _DEFAULT_PORTS[scheme]
+
+
+def project_origins(orch: Orchestrator, cfg: ProjectConfig) -> set[tuple[str, str, int]]:
+    from .ship import ship_enabled
+
+    urls: list[str | None] = [cfg.staging_url, *cfg.review_origins]
+    if ship_enabled(cfg):
+        st = orch.ship.state(cfg)
+        urls += [x.get("url") for x in st.links] + [st.local_url]
+    return {o for u in urls if (o := normalize_origin(u)) is not None}
+
+
+def review_match_project(orch: Orchestrator, url: str) -> ProjectConfig | None:
+    """Project whose origins include the page's origin; one whose ship has a report wins, then ship-enabled ones."""
+    from .ship import ship_enabled
+
+    origin = normalize_origin(url)
+    if origin is None:
+        return None
+    matches = [c for c in orch.project_configs() if origin in project_origins(orch, c)]
+    if not matches:
+        return None
+    return max(matches, key=lambda c: (orch.ship.state(c).report is not None if ship_enabled(c) else False,
+                                       ship_enabled(c)))

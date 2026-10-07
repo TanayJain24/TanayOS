@@ -677,17 +677,33 @@ export function mockShipStates(now: number): Record<string, ShipState> {
     updated_at: iso(now),
   });
   return {
-    // finished, but Claude stopped to ask something before touching the streak table → "Needs your answer"
-    pantheon: {
-      ...idle("pantheon"),
-      stage: "idle",
-      agent_id: "agt_pan01",
-      task_id: "tsk_pan1",
-      steps: allOk(mockShipSteps(configs.pantheon, now - 24 * MIN), now - 6 * MIN).filter((x) => x.name !== "dev server" && x.name !== "push" && x.name !== "promote"),
-      report: { ...pantheonScenario(PANTHEON_TASK).report, questions: [PANTHEON_QUESTION] },
-      questions: [PANTHEON_QUESTION],
-      updated_at: iso(now - 6 * MIN),
-    },
+    // pushed to staging, being verified: 5 fixes (2 ✓, 1 ✗ needs work, 2 to check) + Claude's open question
+    // → "Needs your answer" + "Needs work"
+    pantheon: (() => {
+      const base = pantheonScenario(PANTHEON_TASK);
+      const verdicts: [ReportItem["verdict"], string][] = [
+        ["fixed", ""],
+        ["fixed", ""],
+        ["needs_work", "Still double-counts when I open the lesson from the dashboard instead of /lessons."],
+        ["unchecked", ""],
+        ["unchecked", ""],
+      ];
+      const fixed = base.report.fixed.slice(0, 5).map((it, i) => ({ ...it, verdict: verdicts[i][0], note: verdicts[i][1], checked: verdicts[i][0] === "fixed" }));
+      return {
+        ...idle("pantheon"),
+        stage: "pushed" as const,
+        agent_id: "agt_pan01",
+        task_id: "tsk_pan1",
+        steps: allOk(mockShipSteps(configs.pantheon, now - 24 * MIN), now - 6 * MIN).map((x) => (x.name === "promote" ? shipStep("promote") : x)),
+        local_url: "http://localhost:3000",
+        can_promote: true,
+        report: { ...base.report, fixed, questions: [PANTHEON_QUESTION] },
+        links: base.links,
+        review: { total: 5, fixed: 2, needs_work: 1, unchecked: 2 },
+        questions: [PANTHEON_QUESTION],
+        updated_at: iso(now - 6 * MIN),
+      };
+    })(),
     // checks passed, localhost is up, two commits waiting → "Ready to push" + "Task done"
     "racing-ai": {
       ...idle("racing-ai"),
@@ -746,6 +762,8 @@ const item = (title: string, detail: string, files: string[], how_to_verify: str
   how_to_verify,
   blocker,
   checked: false,
+  verdict: "unchecked",
+  note: "",
 });
 
 export const RACING_TASK = "the 3d race against the ai wasn't working for me last time, fix it";
@@ -918,7 +936,42 @@ function genericScenario(task: string): MockScenario {
   };
 }
 
+/** "Send N back to Claude": re-fix exactly the items the user marked needs work (titles are the prompt's "- " lines). */
+function followUpScenario(task: string): MockScenario {
+  const titles = task
+    .split("\n")
+    .filter((l) => l.startsWith("- "))
+    .map((l) => l.slice(2).split(" — user: ")[0]);
+  return {
+    key: "follow-up",
+    todos: [
+      { content: "Re-read the items you marked needs work", at: 1 },
+      { content: "Reproduce each one with your notes", at: 4 },
+      { content: "Fix them", at: 8 },
+      { content: "Run the project's checks", at: 13 },
+      { content: "Commit and write the ship report", at: 16 },
+    ],
+    subagents: [{ description: "Reproduce the reported issues", at: 2, dur: 6 }],
+    doneAt: 18,
+    summary: `Follow-up: re-fixed ${titles.length} item${titles.length === 1 ? "" : "s"} you sent back.`,
+    report: {
+      summary: `Follow-up run: went through the ${titles.length} item${titles.length === 1 ? "" : "s"} you marked needs work, using your notes.`,
+      fixed: titles.map((t) => item(t, "Re-fixed using your note.", [], "Re-check the same steps as before.")),
+      not_fixed: [],
+      notes: [],
+      commits: ["9d1c0ab Follow-up fixes from staging verification"],
+    },
+    links: [
+      { label: "Staging", url: "https://staging.pantheon.example.com" },
+      { label: "Local", url: "http://localhost:3000" },
+    ],
+    preexisting: [],
+    script: mockScript(task.split("\n")[0]),
+  };
+}
+
 export function mockScenarioFor(projectId: string | null, task: string): MockScenario {
+  if (task.startsWith("Follow-up from verification")) return followUpScenario(task);
   if (projectId === "racing-ai") return racingScenario();
   if (projectId === "pantheon" && /supabase|bug/i.test(task)) return pantheonScenario(task);
   return genericScenario(task);

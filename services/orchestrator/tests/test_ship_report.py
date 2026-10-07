@@ -134,7 +134,8 @@ def test_report_links_checklist_and_chat(ship_env, monkeypatch):
         assert st["links"] == [{"label": "Local", "url": url},
                                {"label": "Staging", "url": "https://staging.example.com"}]
 
-        msgs = _assistant_msgs(c)
+        # the completion summary is posted asynchronously right after the stage changes
+        msgs = wait_for(lambda: (m := _assistant_msgs(c)) and "1 fixed, 1 not fixed" in m[-1]["content"] and m)
         ready = msgs[-1]["content"]
         assert "**ShipDemo**" in ready and "1 fixed, 1 not fixed" in ready and "Review then click **Push**" in ready
         assert "needs TORCS track file access" in ready

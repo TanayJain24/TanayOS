@@ -15,7 +15,7 @@ export interface GitStatus {
 }
 
 /** Why a project wants the user's attention (Project.attention; orchestrator attention.py). */
-export type AttentionKind = "ready_to_push" | "task_done" | "checks_failed" | "needs_answer" | "needs_confirmation" | "agent_failed";
+export type AttentionKind = "ready_to_push" | "task_done" | "checks_failed" | "needs_answer" | "needs_work" | "needs_confirmation" | "agent_failed";
 
 export interface ProjectAttention {
   kind: AttentionKind;
@@ -61,6 +61,7 @@ export interface ProjectConfig {
   skills?: string[];
   color?: string | null;
   ship?: ShipConfig;
+  review_origins?: string[]; // extra origins (e.g. the real Vercel staging URL) for GET /review/match
 }
 
 /** projects/*.yaml `ship:` block. Pushes only ever happen from an explicit user click. */
@@ -93,7 +94,19 @@ export interface ReportItem {
   files: string[];
   how_to_verify: string; // concrete steps on the running site
   blocker: string; // not_fixed items: what stopped it / what's needed
-  checked: boolean; // ticked by the user via POST .../ship/report/check
+  verdict: ReviewVerdict; // set via POST .../ship/report/verdict (side panel)
+  note: string; // the user's note (sent back to Claude for needs_work items)
+  checked: boolean; // back-compat: mirrors verdict === "fixed" (POST .../ship/report/check sets fixed/unchecked)
+}
+
+export type ReviewVerdict = "unchecked" | "fixed" | "needs_work";
+
+/** Verdict counts over ShipState.report.fixed (recomputed on every change). */
+export interface ReviewSummary {
+  total: number;
+  fixed: number;
+  needs_work: number;
+  unchecked: number;
 }
 
 /** Parsed from the ```ship-report JSON block Claude ends with; commits filled from git. */
@@ -129,7 +142,32 @@ export interface ShipState {
   current_branch: string | null; // actual `git rev-parse --abbrev-ref HEAD`
   ready_notice: boolean; // run finished with local_url: show "Task done — Open localhost"; clear via POST .../ship/ack
   questions: string[]; // open questions from the last run; cleared by a chat reply to the project / attention clear / next run
+  review: ReviewSummary;
+  sent_back: boolean; // a send-back run started for the current needs_work items (hides the needs_work attention)
   updated_at: string;
+}
+
+/** GET /api/review/match?url=... */
+export interface ReviewMatch {
+  project_id: string;
+  project_name: string;
+  ship: ShipState;
+}
+
+/** POST /api/projects/{id}/ship/report/verdict body */
+export interface ReportVerdictRequest {
+  section: "fixed" | "not_fixed";
+  index: number;
+  verdict: ReviewVerdict;
+  note?: string; // omitted = keep the current note
+}
+
+/** POST /api/projects/{id}/ship/send-back {note?} response */
+export interface SendBackResult {
+  status: "started" | "queued";
+  agent_id?: string; // when started
+  position?: number; // 1-based queue position when queued
+  items: number; // how many needs_work items were sent
 }
 
 export interface DevServerStatus {

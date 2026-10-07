@@ -17,7 +17,14 @@ export interface GitStatus {
 }
 
 /** Why a project wants the user's attention (Project.attention, derived by the orchestrator). */
-export type AttentionKind = "ready_to_push" | "task_done" | "checks_failed" | "needs_answer" | "needs_confirmation" | "agent_failed";
+export type AttentionKind =
+  | "ready_to_push"
+  | "task_done"
+  | "checks_failed"
+  | "needs_answer"
+  | "needs_work"
+  | "needs_confirmation"
+  | "agent_failed";
 
 export interface ProjectAttention {
   kind: AttentionKind;
@@ -92,7 +99,29 @@ export interface ReportItem {
   files: string[];
   how_to_verify: string; // concrete steps to check it on staging / localhost
   blocker: string; // for not_fixed items: what stopped it / what's needed
-  checked: boolean; // user ticked it off while verifying
+  checked: boolean; // back-compat: mirrors verdict === "fixed"
+  /** The user's verdict while verifying on the running site. Optional for older servers (derive from `checked`). */
+  verdict?: ReviewVerdict;
+  /** The user's note (sent back to Claude for needs_work items). */
+  note?: string;
+}
+
+export type ReviewVerdict = "unchecked" | "fixed" | "needs_work";
+
+/** Verdict counts over ShipState.report.fixed (computed by the server on every ship change). */
+export interface ReviewSummary {
+  total: number;
+  fixed: number;
+  needs_work: number;
+  unchecked: number;
+}
+
+/** POST /projects/{id}/ship/send-back */
+export interface SendBackResult {
+  status: "started" | "queued";
+  agent_id?: string | null;
+  position?: number | null;
+  items: number;
 }
 
 /** Parsed from the ```ship-report JSON block Claude ends with. `commits` are filled by TanayOS from git. */
@@ -136,6 +165,10 @@ export interface ShipState {
   promote_command?: string | null;
   promote_label?: string | null;
   checks?: string[];
+  /** Verdict counts over report.fixed. Optional for older servers (derive from the items). */
+  review?: ReviewSummary;
+  /** True once a send-back run started for the current needs_work items (hides the needs_work attention). */
+  sent_back?: boolean;
 }
 
 export interface DevServerStatus {
@@ -162,6 +195,8 @@ export interface ProjectConfig {
   skills?: string[];
   color?: string | null;
   ship?: ShipConfig;
+  /** Extra origins (e.g. the real Vercel staging URL) the Verify extension maps to this project. */
+  review_origins?: string[];
 }
 
 export interface Task {

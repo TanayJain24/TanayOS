@@ -16,10 +16,12 @@ import {
   ExternalLink,
   MessageCircleQuestion,
   Orbit,
+  PanelRight,
   PanelRightClose,
   PanelRightOpen,
   Play,
   Rocket,
+  Wrench,
   X,
 } from "lucide-react";
 import { answerProject, confirmSuggested, dismissAttention, openUrl } from "@/lib/actions";
@@ -27,7 +29,8 @@ import { mockAgentConversation } from "@/lib/live";
 import { ATTENTION, ATTENTION_PRIORITY, chatConfirmations, projectAttention } from "@/lib/attention";
 import { PROJECT_STATUS_COLOR } from "@/lib/format";
 import { progressPercent, projectProgress } from "@/lib/progress";
-import { shipIsWarning } from "@/lib/ship";
+import { verifyOnStaging } from "@/lib/extension";
+import { shipIsWarning, verifyTarget } from "@/lib/ship";
 import { isAgentActive, projectHasFailure, useStore } from "@/lib/store";
 import type { AgentProgress, AttentionKind, Project, ProjectAttention } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -44,6 +47,7 @@ const KIND_ICON: Record<AttentionKind, typeof Rocket> = {
   needs_confirmation: Play,
   checks_failed: AlertTriangle,
   agent_failed: AlertTriangle,
+  needs_work: Wrench,
   ready_to_push: Rocket,
   task_done: CircleCheck,
 };
@@ -57,6 +61,8 @@ export interface RailItem {
   progress: AgentProgress | null;
   failing: boolean;
   localUrl: string | null;
+  /** "Verify on staging" target when there's a report to check off (null otherwise). */
+  verify: { url: string; label: string } | null;
 }
 
 /** Projects with their attention + agent state, attention first (most urgent kind, newest), then busy ones. */
@@ -84,6 +90,7 @@ export function useRailItems(): RailItem[] {
         progress,
         failing: p.status === "BLOCKED" || projectHasFailure(agents, p.id) || shipIsWarning(ship?.stage),
         localUrl: ship?.local_url ?? (dev?.running ? dev.url : null),
+        verify: ship?.report?.fixed.length && !["queued", "agent_running"].includes(ship.stage) ? verifyTarget(ship, p.staging_url) : null,
       };
     });
     const rank = (x: RailItem) => (x.attention.length ? ATTENTION_PRIORITY.indexOf(x.attention[0].kind) : x.agents ? 50 : 100);
@@ -521,9 +528,23 @@ function NodeCard({ item, onDone, onNavigate }: { item: RailItem; onDone: () => 
             <Play className="size-3" /> {confirm.label ?? "Start"}
           </CardButton>
         )}
-        {url && (
+        {item.verify && (
           <CardButton
             primary={!answer && !confirm}
+            color="#a78bfa"
+            title={item.verify.url}
+            onClick={() => {
+              verifyOnStaging(item.verify!.url, p.id); // synchronous in the click handler
+              if (done) void dismissAttention(p.id, attention, "task_done");
+              onDone();
+            }}
+          >
+            <PanelRight className="size-3" /> {item.verify.label}
+          </CardButton>
+        )}
+        {url && url !== item.verify?.url && (
+          <CardButton
+            primary={!answer && !confirm && !item.verify}
             color="#4ade80"
             title={url}
             onClick={() => {

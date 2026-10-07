@@ -1,6 +1,7 @@
 "use client";
 
 import { API_URL, WS_URL } from "@/lib/config";
+import { useExtensionDetected } from "@/lib/extension";
 import { useStore } from "@/lib/store";
 import { Page, PageHeader, Section } from "@/components/common/page";
 
@@ -35,6 +36,10 @@ export function SettingsView() {
           </dl>
         </Section>
 
+        <div id="extension" className="scroll-mt-6">
+          <ExtensionSection />
+        </div>
+
         <Section title="Configuration">
           <div className="space-y-3 text-sm leading-relaxed text-white/60">
             <p>
@@ -66,5 +71,63 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
       <dt className="w-24 shrink-0 text-white/35">{k}</dt>
       <dd className="min-w-0 break-all text-white/75">{children}</dd>
     </div>
+  );
+}
+
+function Code({ children }: { children: React.ReactNode }) {
+  return <code className="rounded bg-white/[0.07] px-1 font-mono text-[12px] break-all text-white/80">{children}</code>;
+}
+
+/** The TanayOS Verify Chrome extension: install steps, live detection, what it can touch. */
+function ExtensionSection() {
+  const detected = useExtensionDetected();
+  const repo = useStore((s) => s.projects.find((p) => p.id === "tanayos")?.path);
+  const folder = repo ? `${repo.replace(/\/+$/, "")}/extension` : "<TanayOS repo>/extension";
+  return (
+    <Section
+      title="Browser extension"
+      right={
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
+          style={detected ? { color: "#4ade80", borderColor: "#4ade8055", background: "#4ade8014" } : { color: "#a1a1aa", borderColor: "#ffffff1a" }}
+          aria-live="polite"
+        >
+          {detected ? "Extension detected ✓" : "Extension not detected"}
+        </span>
+      }
+    >
+      <div className="space-y-4 text-sm leading-relaxed text-white/60">
+        <p>
+          <span className="text-white/85">TanayOS Verify</span> puts the ship report&apos;s checklist in Chrome&apos;s side panel next to your staging
+          site, so you can mark each fix <span className="text-[#86efac]">✓ fixed</span> or <span className="text-[#fbbf24]">✗ needs work</span> while you
+          click through it. &ldquo;Verify on staging&rdquo; buttons hand off to it when it&apos;s installed (otherwise they just open a new tab).
+        </p>
+        <div>
+          <div className="label mb-1.5">Install (once)</div>
+          <ol className="list-inside list-decimal space-y-1 text-[13px] text-white/70 marker:text-white/30">
+            <li>
+              Open <Code>chrome://extensions</Code> (paste it in the address bar).
+            </li>
+            <li>
+              Turn on <span className="text-white/85">Developer mode</span> (top right).
+            </li>
+            <li>
+              Click <span className="text-white/85">Load unpacked</span> and select <Code>{folder}</Code>.
+            </li>
+            <li>Reload this tab — the badge above turns green.</li>
+          </ol>
+        </div>
+        <div>
+          <div className="label mb-1.5">What it can access</div>
+          <ul className="space-y-1 text-[13px] text-white/70">
+            <li>
+              • The TanayOS API on <Code>127.0.0.1:4200</Code> only (REST + websocket) — nothing else on the network.
+            </li>
+            <li>• The active tab&apos;s URL, to match the page to a project (staging link, localhost, or review origins).</li>
+            <li>• It never reads or changes the pages you visit — the checklist lives in the browser&apos;s side panel, not in the site.</li>
+          </ul>
+        </div>
+      </div>
+    </Section>
   );
 }

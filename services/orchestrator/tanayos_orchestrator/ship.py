@@ -28,6 +28,7 @@ from tanayos_core.models import (
     ProjectConfig,
     ShipState,
     ShipStep,
+    Task,
     TaskStatus,
     now,
 )
@@ -58,6 +59,7 @@ class QueueItem:
     prompt: str
     task_id: str | None = None
     skills: list[str] | None = None
+    keep_report: bool = False  # send-back run: keep the reviewed report (and links) until the new report arrives
 
 
 @dataclass
@@ -205,6 +207,7 @@ class ShipService:
                 st.stage = "failed"
                 st.can_push = st.can_promote = False
             st.queue = [q.prompt for q in queue]
+            st.recompute_review()
             self._projects[st.project_id] = _Proj(state=st, queue=queue, head_before=raw.get("head_before"))
 
     def _save(self, pid: str) -> None:
@@ -237,6 +240,7 @@ class ShipService:
         p = self._projects[pid]
         st = p.state
         st.queue = [q.prompt for q in p.queue]
+        st.recompute_review()
         if st.stage == "ready_to_push" and st.commits_ahead == 0:
             st.stage = "idle"  # nothing new to push (agent made no commits); the report stays visible
         st.can_push = st.stage == "ready_to_push" and st.commits_ahead > 0
@@ -385,11 +389,12 @@ class ShipService:
 
     # ------------------------------------------------------------------ submit / queue
     async def submit(self, cfg: ProjectConfig, prompt: str, *, task_id: str | None = None,
-                     skills: list[str] | None = None) -> SubmitResult:
+                     skills: list[str] | None = None, keep_report: bool = False) -> SubmitResult:
         p = self._proj(cfg)
         assert p.lock is not None
         async with p.lock:
-            item = QueueItem(prompt=prompt, task_id=task_id, skills=list(skills) if skills is not None else None)
+            item = QueueItem(prompt=prompt, task_id=task_id, skills=list(skills) if skills is not None else None,
+                             keep_report=keep_report)
             p.queue.append(item)
             if self.busy_reason(cfg):
                 await self._changed(cfg.id)
@@ -415,8 +420,10 @@ class ShipService:
         st.agent_id = None
         st.task_id = item.task_id
         st.stage = "agent_running"
-        st.report = None
-        st.links = []
+        if not item.keep_report:  # a send-back run keeps the reviewed report until its own report replaces it
+            st.report = None
+            st.links = []
+            st.sent_back = False
         st.local_url = None
         st.ready_notice = False
         st.questions = []
@@ -446,6 +453,8 @@ class ShipService:
                 await self._fail_task(item.task_id)
             return SubmitResult("failed", st, error=msg, unavailable=unavailable)
         st.agent_id = agent.id
+        if item.keep_report:
+            st.sent_back = True  # the needs_work items are with Claude now (clears the needs_work attention)
         step.detail = f"agent {agent.id} running on `{agent.git_branch or cfg.ship.branch}`"
         await self._changed(cfg.id)
         if agent.status in TERMINAL_AGENT:  # finished before we recorded it (e.g. launch failure)
@@ -557,6 +566,7 @@ class ShipService:
         if outcome == "completed":
             self._end(step, "ok", (summary or "agent completed")[-2000:])
             st.report = await self._build_report(cfg, agent_id, summary)
+            st.sent_back = False
             st.questions = list(st.report.questions)
             await self._changed(pid)
             self._spawn(self._post_agent(cfg))
@@ -605,17 +615,84 @@ class ShipService:
         items = st.report.fixed if section == "fixed" else st.report.not_fixed
         if not 0 <= index < len(items):
             raise ShipError(404, f"no {section} item #{index} (report has {len(items)})")
-        items[index].checked = bool(checked)
+        items[index].set_verdict("fixed" if checked else "unchecked")
         await self._changed(cfg.id)
         return st
 
-    async def _chat(self, pid: str, content: str) -> None:
+    async def set_verdict(self, cfg: ProjectConfig, section: str, index: int, verdict: str,
+                          note: str | None = None) -> ShipState:
+        """The user's verdict on one report item while verifying on the running site (side panel)."""
+        p = self._proj(cfg)
+        st = p.state
+        if st.report is None:
+            raise ShipError(409, f"{cfg.name} has no ship report yet")
+        if section not in ("fixed", "not_fixed"):
+            raise ShipError(400, "section must be 'fixed' or 'not_fixed'")
+        if verdict not in ("unchecked", "fixed", "needs_work"):
+            raise ShipError(400, "verdict must be 'unchecked', 'fixed' or 'needs_work'")
+        items = st.report.fixed if section == "fixed" else st.report.not_fixed
+        if not 0 <= index < len(items):
+            raise ShipError(404, f"no {section} item #{index} (report has {len(items)})")
+        items[index].set_verdict(verdict, None if note is None else note.strip()[:4000])  # type: ignore[arg-type]
+        if verdict == "needs_work":
+            st.sent_back = False  # something new needs work: glow again until it is sent back
+        await self._changed(cfg.id)
+        return st
+
+    async def send_back(self, cfg: ProjectConfig, note: str | None = None) -> dict[str, Any]:
+        """Start (or queue) a follow-up Claude run in place for every needs_work item. Same path as any in-place
+        run: queue when busy, branch/pull pre-flight, checks, no pushes. The reviewed report stays until the new
+        run's report replaces it."""
+        p = self._proj(cfg)
+        st = p.state
+        items = [i for i in (st.report.fixed + st.report.not_fixed if st.report else []) if i.verdict == "needs_work"]
+        if not items:
+            raise ShipError(409, f"{cfg.name} has no items marked needs work")
+        if any(q.keep_report for q in p.queue):
+            raise ShipError(409, f"{cfg.name} already has a send-back waiting in the queue")
+        note = (note or "").strip()[:4000] or None
+        prompt = rpt.send_back_prompt(cfg, items, note)
+        conv = None
+        try:
+            conv = self.orch.db.origin_conversation(st.agent_id, st.task_id)
+        except Exception:
+            pass
+        n = len(items)
+        task = Task(project_id=cfg.id, title=f"Fix {n} item{'s' if n != 1 else ''} sent back from review",
+                    description=prompt)
+        try:
+            task = await self.orch.create_task(task)
+            if conv:
+                self.orch.db.set_origin(task.id, conv)
+        except Exception as exc:
+            log.error("could not create the send-back task: %r", exc)
+            task = None
+        res = await self.submit(cfg, prompt, task_id=task.id if task else None, keep_report=True)
+        if res.status == "failed":
+            raise ShipError(503 if res.unavailable else 409, res.error or "could not start the follow-up run")
+        if res.status == "started" and res.agent is not None and conv:
+            self.orch.db.set_origin(res.agent.id, conv)
+        titles = "; ".join(rpt.one_line(i.title, 80) for i in items[:6]) + (f" (+{n - 6} more)" if n > 6 else "")
+        where = "" if res.status == "started" else f" (queued at position {res.position}; it starts when the folder frees up)"
+        await self._chat(cfg.id, f"Sent {n} item{'s' if n != 1 else ''} back to Claude on **{cfg.name}**{where}: "
+                                 f"{titles}" + (f"\n\nYour note: {rpt.one_line(note, 300)}" if note else ""),
+                         conversation_id=conv)
+        out: dict[str, Any] = {"status": res.status, "items": n}
+        if res.agent is not None and res.status == "started":
+            out["agent_id"] = res.agent.id
+        if res.position is not None:
+            out["position"] = res.position
+        return out
+
+    async def _chat(self, pid: str, content: str, conversation_id: str | None = None) -> None:
         """Assistant chat message (persisted like chat replies, published as chat.message)."""
         st = self._projects[pid].state
-        try:  # the conversation that started this run; else the most recently active one
-            conv = self.orch.db.origin_conversation(st.agent_id, st.task_id) or "default"
-        except Exception:
-            conv = "default"
+        conv = conversation_id
+        if not conv:
+            try:  # the conversation that started this run; else the most recently active one
+                conv = self.orch.db.origin_conversation(st.agent_id, st.task_id) or "default"
+            except Exception:
+                conv = "default"
         m = ChatMessage(conversation_id=conv, role="assistant", content=content, provider="system")
         try:
             self.orch.db.save_chat(m)

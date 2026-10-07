@@ -1,5 +1,5 @@
 // Helpers for Agent.progress (TodoWrite plan + subagents derived from Claude's stream-json).
-import type { Agent, AgentProgress, ShipReport } from "./types";
+import type { Agent, AgentProgress, ReportItem, ReviewSummary, ReviewVerdict, ShipReport, ShipState } from "./types";
 
 /** 0–100 from done/total; null while Claude hasn't written a todo list (→ indeterminate bar). */
 export function progressPercent(p: AgentProgress | null | undefined): number | null {
@@ -56,11 +56,33 @@ export function projectProgress(agents: Agent[], projectId: string): AgentProgre
   return mine[0]?.progress ?? null;
 }
 
+/** An item's verdict; older servers only send `checked`. */
+export const verdictOf = (item: ReportItem): ReviewVerdict => item.verdict ?? (item.checked ? "fixed" : "unchecked");
+
+/** Verdict counts over report.fixed, computed from the items (always in sync with optimistic edits). */
+export function reviewOf(r: ShipReport | null | undefined): ReviewSummary {
+  const items = r?.fixed ?? [];
+  const out: ReviewSummary = { total: items.length, fixed: 0, needs_work: 0, unchecked: 0 };
+  for (const it of items) out[verdictOf(it)] += 1;
+  return out;
+}
+
+/** The ship's review counts: derived from the report when there is one, else the server's summary. */
+export const shipReview = (ship: ShipState | null | undefined): ReviewSummary =>
+  ship?.report ? reviewOf(ship.report) : (ship?.review ?? { total: 0, fixed: 0, needs_work: 0, unchecked: 0 });
+
 export function reportCounts(r: ShipReport | null | undefined) {
-  const fixed = r?.fixed ?? [];
+  const review = reviewOf(r);
   return {
-    fixed: fixed.length,
+    fixed: review.total,
     notFixed: r?.not_fixed.length ?? 0,
-    verified: fixed.filter((i) => i.checked).length,
+    verified: review.fixed,
+    needsWork: review.needs_work,
+    unchecked: review.unchecked,
   };
+}
+
+/** "3/5 verified · 1 needs work" */
+export function reviewLine(c: { fixed: number; verified: number; needsWork: number }): string {
+  return `${c.verified}/${c.fixed} verified${c.needsWork ? ` · ${c.needsWork} need${c.needsWork === 1 ? "s" : ""} work` : ""}`;
 }

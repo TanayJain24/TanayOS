@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { toast } from "sonner";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Ban,
@@ -12,18 +14,25 @@ import {
   GitCommitHorizontal,
   Info,
   ListChecks,
+  Loader2,
+  PanelRight,
+  Send,
   TriangleAlert,
+  X,
 } from "lucide-react";
-import { checkReportItem } from "@/lib/actions";
-import { hostOf } from "@/lib/ship";
+import { sendBackToClaude, setReportVerdict } from "@/lib/actions";
+import { verifyOnStaging } from "@/lib/extension";
+import { hostOf, verifyTarget } from "@/lib/ship";
 import { notifyError } from "@/lib/notify";
-import { reportCounts } from "@/lib/progress";
-import type { Project, ReportItem, ShipLink, ShipReport, ShipState } from "@/lib/types";
+import { reportCounts, verdictOf } from "@/lib/progress";
+import type { Project, ReportItem, ReviewVerdict, SendBackResult, ShipLink, ShipReport, ShipState } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const GREEN = "#4ade80";
 const AMBER = "#fbbf24";
+const NEEDS_WORK = "#f59e0b";
 
 /** Links to show after a push: the server's list, else localhost + the project's staging URL. */
 export function shipLinks(ship: ShipState, project?: Project): ShipLink[] {
@@ -302,63 +311,231 @@ export function LinkButtons({ links, size = "lg" }: { links: ShipLink[]; size?: 
   );
 }
 
-function VerifyRow({ item, onToggle }: { item: ReportItem; onToggle: (checked: boolean) => void }) {
-  const c = item.checked;
+/** "Verify on staging" (or the local URL): hands off to the TanayOS Verify extension when installed, else a new tab. */
+export function VerifyStagingButton({
+  projectId,
+  ship,
+  project,
+  size = "sm",
+  className,
+  onOpened,
+}: {
+  projectId: string;
+  ship: ShipState;
+  project?: Project;
+  size?: "sm" | "xs";
+  className?: string;
+  onOpened?: () => void;
+}) {
+  const target = verifyTarget(ship, project?.staging_url);
+  if (!target) return null;
   return (
-    <li>
-      <label
-        className={cn(
-          "flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors select-none",
-          c ? "border-transparent bg-white/[0.015]" : "border-white/[0.06] bg-white/[0.025] hover:border-white/[0.12] hover:bg-white/[0.04]",
-        )}
-      >
-        <input type="checkbox" className="peer sr-only" checked={c} onChange={(e) => onToggle(e.target.checked)} />
+    <Button
+      size={size}
+      className={cn("bg-[#a78bfa] text-black hover:bg-[#a78bfa]/85", className)}
+      title={target.url}
+      onClick={() => {
+        verifyOnStaging(target.url, projectId); // synchronous in the click handler
+        onOpened?.();
+      }}
+    >
+      <PanelRight /> {target.label}
+    </Button>
+  );
+}
+
+function VerdictToggle({
+  active,
+  color,
+  onClick,
+  label,
+  children,
+}: {
+  active: boolean;
+  color: string;
+  onClick: () => void;
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      title={active ? `${label} — click again to clear` : label}
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-6 items-center gap-1 rounded-md border px-2 font-mono text-[10.5px] whitespace-nowrap transition-colors",
+        active ? "font-medium text-black" : "border-white/10 text-white/55 hover:border-white/25 hover:text-white/85",
+      )}
+      style={active ? { background: color, borderColor: color, boxShadow: `0 0 10px -3px ${color}` } : undefined}
+    >
+      {children}
+    </button>
+  );
+}
+
+function NoteField({ initial, onSave }: { initial: string; onSave: (note: string) => void }) {
+  const [draft, setDraft] = useState(initial);
+  const save = () => {
+    if (draft.trim() !== initial.trim()) onSave(draft.trim());
+  };
+  return (
+    <input
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+      }}
+      placeholder="What's still wrong? (sent to Claude)"
+      aria-label="Note for Claude"
+      className="mt-2 h-7 w-full rounded-md border border-[#f59e0b]/30 bg-black/30 px-2 text-[12px] text-white/85 outline-none placeholder:text-white/30 focus:border-[#f59e0b]/60"
+    />
+  );
+}
+
+function VerifyRow({
+  item,
+  onVerdict,
+}: {
+  item: ReportItem;
+  onVerdict: (verdict: ReviewVerdict, note?: string) => void;
+}) {
+  const v = verdictOf(item);
+  const done = v === "fixed";
+  const bad = v === "needs_work";
+  return (
+    <li
+      className={cn(
+        "rounded-lg border px-3 py-2.5 transition-colors",
+        done ? "border-transparent bg-white/[0.015]" : bad ? "" : "border-white/[0.06] bg-white/[0.025] hover:border-white/[0.12]",
+      )}
+      style={bad ? { borderColor: `${NEEDS_WORK}40`, background: `${NEEDS_WORK}0a` } : undefined}
+    >
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <span
-          className={cn(
-            "mt-px flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-all peer-focus-visible:ring-2 peer-focus-visible:ring-white/40",
-            c ? "border-transparent" : "border-white/25",
-          )}
-          style={c ? { background: GREEN, boxShadow: `0 0 10px -2px ${GREEN}` } : undefined}
+          className={cn("mt-px flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border", v === "unchecked" ? "border-white/25" : "border-transparent")}
+          style={done ? { background: GREEN } : bad ? { background: NEEDS_WORK } : undefined}
+          aria-hidden
         >
-          {c && <Check className="size-3 text-black" strokeWidth={3} />}
+          {done && <Check className="size-3 text-black" strokeWidth={3} />}
+          {bad && <X className="size-3 text-black" strokeWidth={3} />}
         </span>
-        <span className="min-w-0 flex-1">
-          <span className={cn("block text-[13px] leading-snug", c ? "text-white/40 line-through decoration-white/20" : "text-white/90")}>{item.title}</span>
-          {!c && item.how_to_verify && <span className="mt-1 block text-[12px] leading-relaxed text-white/50">{item.how_to_verify}</span>}
-          {!c && item.files.length > 0 && (
+        <span className="min-w-0 flex-1 basis-40">
+          <span className={cn("block text-[13px] leading-snug", done ? "text-white/40 line-through decoration-white/20" : "text-white/90")}>{item.title}</span>
+          {!done && item.how_to_verify && <span className="mt-1 block text-[12px] leading-relaxed text-white/50">{item.how_to_verify}</span>}
+          {!done && item.files.length > 0 && (
             <span className="mt-1.5 block">
               <Files files={item.files} />
             </span>
           )}
         </span>
-      </label>
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          <VerdictToggle active={done} color={GREEN} label="Fixed" onClick={() => onVerdict(done ? "unchecked" : "fixed")}>
+            <Check className="size-3" strokeWidth={2.5} /> Fixed
+          </VerdictToggle>
+          <VerdictToggle active={bad} color={NEEDS_WORK} label="Needs work" onClick={() => onVerdict(bad ? "unchecked" : "needs_work")}>
+            <X className="size-3" strokeWidth={2.5} /> Needs work
+          </VerdictToggle>
+        </span>
+      </div>
+      {bad && (
+        <div className="pl-[30px]">
+          <NoteField initial={item.note ?? ""} onSave={(note) => onVerdict("needs_work", note)} />
+        </div>
+      )}
     </li>
   );
 }
 
-/** Links + clickable checklist of fixed items + not-fixed blockers + notes. */
+/** "Send N back to Claude": a follow-up run for every needs_work item. */
+function SendBack({ projectId, ship, count }: { projectId: string; ship: ShipState; count: number }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<SendBackResult | null>(null);
+  const send = async () => {
+    setBusy(true);
+    try {
+      const r = await sendBackToClaude(projectId);
+      setResult(r);
+      toast.success(
+        r.status === "started"
+          ? `Sent ${r.items} item${r.items === 1 ? "" : "s"} back to Claude — follow-up run started`
+          : `Sent ${r.items} item${r.items === 1 ? "" : "s"} back — queued${r.position ? ` (#${r.position})` : ""} behind the running agent`,
+      );
+    } catch (err) {
+      notifyError("Couldn't send them back to Claude", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  // the server sets sent_back once a follow-up run for these items started (or is queued)
+  if (ship.sent_back || result) {
+    return (
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-white/55">
+        <Send className="size-3.5" style={{ color: NEEDS_WORK }} />
+        <span>
+          Sent back to Claude
+          {result?.status === "queued" ? ` · queued${result.position ? ` #${result.position}` : ""} — starts when the folder frees up` : ""}
+        </span>
+        {(result?.agent_id ?? ship.agent_id) && (
+          <Link href={`/agents/${result?.agent_id ?? ship.agent_id}`} className="text-[#c4b5fd] hover:underline">
+            view agent
+          </Link>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+      <Button
+        size="sm"
+        disabled={busy}
+        onClick={() => void send()}
+        className="text-black hover:brightness-110"
+        style={{ background: NEEDS_WORK }}
+      >
+        {busy ? <Loader2 className="animate-spin" /> : <Send />} Send {count} back to Claude
+      </Button>
+    </div>
+  );
+}
+
+/** Links + verdict checklist of fixed items (✓ fixed / ✗ needs work + note) + not-fixed blockers + notes. */
 export function VerifyChecklist({ projectId, ship, project, showLinks = true }: { projectId: string; ship: ShipState; project?: Project; showLinks?: boolean }) {
   const [hideDone, setHideDone] = useState(false);
   const report = ship.report;
   const links = shipLinks(ship, project);
-  const { fixed, verified } = reportCounts(report);
-  const pct = fixed ? (verified / fixed) * 100 : 0;
+  const counts = reportCounts(report);
+  const { fixed, verified, needsWork } = counts;
+  const pctOk = fixed ? (verified / fixed) * 100 : 0;
+  const pctBad = fixed ? (needsWork / fixed) * 100 : 0;
   const all = fixed > 0 && verified === fixed;
 
-  const toggle = (index: number, checked: boolean) =>
-    checkReportItem(projectId, "fixed", index, checked).catch((err) => notifyError("Couldn't save that tick", err));
+  const setVerdict = (index: number, verdict: ReviewVerdict, note?: string) =>
+    setReportVerdict(projectId, "fixed", index, verdict, note).catch((err) => notifyError("Couldn't save that verdict", err));
 
   return (
     <div className="space-y-4">
-      {showLinks && <LinkButtons links={links} />}
+      {showLinks && links.length > 0 && (
+        <div className="space-y-2">
+          {report && fixed > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <VerifyStagingButton projectId={projectId} ship={ship} project={project} />
+              <span className="text-[11.5px] text-white/40">Opens the site — tick each fix off right there in the side panel.</span>
+            </div>
+          )}
+          <LinkButtons links={links} />
+        </div>
+      )}
 
       {report && fixed > 0 && (
         <div>
-          <div className="mb-2 flex items-center gap-3">
+          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
             <ListChecks className="size-4 shrink-0" style={{ color: all ? GREEN : "#a78bfa" }} />
             <span className="text-[13px] font-medium text-white/90">Things to verify</span>
             <span className={cn("font-mono text-[11px] tabular-nums", all ? "text-[#86efac]" : "text-white/55")}>
               {verified}/{fixed} verified
+              {needsWork > 0 && <span style={{ color: NEEDS_WORK }}> · {needsWork} need{needsWork === 1 ? "s" : ""} work</span>}
             </span>
             {verified > 0 && !all && (
               <button type="button" onClick={() => setHideDone((h) => !h)} className="ml-auto font-mono text-[10.5px] text-white/35 hover:text-white/70">
@@ -366,12 +543,15 @@ export function VerifyChecklist({ projectId, ship, project, showLinks = true }: 
               </button>
             )}
           </div>
-          <div className="mb-2.5 h-1 overflow-hidden rounded-full bg-white/[0.06]">
-            <div className="h-full rounded-full transition-[width] duration-500" style={{ width: `${pct}%`, background: all ? GREEN : "#a78bfa" }} />
+          <div className="mb-2.5 flex h-1 overflow-hidden rounded-full bg-white/[0.06]">
+            <div className="h-full transition-[width] duration-500" style={{ width: `${pctOk}%`, background: all ? GREEN : "#a78bfa" }} />
+            <div className="h-full transition-[width] duration-500" style={{ width: `${pctBad}%`, background: NEEDS_WORK }} />
           </div>
           <ul className="space-y-1.5">
             {report.fixed.map((it, i) =>
-              hideDone && it.checked ? null : <VerifyRow key={i} item={it} onToggle={(checked) => void toggle(i, checked)} />,
+              hideDone && verdictOf(it) === "fixed" ? null : (
+                <VerifyRow key={i} item={it} onVerdict={(verdict, note) => void setVerdict(i, verdict, note)} />
+              ),
             )}
           </ul>
           {all && (
@@ -379,6 +559,7 @@ export function VerifyChecklist({ projectId, ship, project, showLinks = true }: 
               <CircleCheckBig className="size-3.5" /> Everything checked out.
             </p>
           )}
+          {needsWork > 0 && <SendBack projectId={projectId} ship={ship} count={needsWork} />}
         </div>
       )}
 
@@ -402,7 +583,7 @@ export function VerifyChecklist({ projectId, ship, project, showLinks = true }: 
 export function ReportCompactLine({ ship, onVerify }: { ship: ShipState; onVerify?: () => void }) {
   const r = ship.report;
   if (!r) return null;
-  const { fixed, notFixed, verified } = reportCounts(r);
+  const { fixed, notFixed, verified, needsWork } = reportCounts(r);
   const pushed = ["pushed", "promoting", "promoted"].includes(ship.stage);
   return (
     <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-white/[0.05] bg-black/20 px-2.5 py-2">
@@ -411,6 +592,11 @@ export function ReportCompactLine({ ship, onVerify }: { ship: ShipState; onVerif
         <span style={{ color: GREEN }}>{fixed} fixed</span>
         {notFixed > 0 && <span style={{ color: AMBER }}>{notFixed} not fixed</span>}
         {pushed && fixed > 0 && <span className="text-white/50">{verified}/{fixed} verified</span>}
+        {needsWork > 0 && (
+          <span style={{ color: NEEDS_WORK }}>
+            {needsWork} need{needsWork === 1 ? "s" : ""} work
+          </span>
+        )}
       </span>
       {pushed && onVerify && (
         <button
@@ -446,7 +632,7 @@ export function VerifyDialog({
           <DialogTitle className="flex items-center gap-2">
             <CircleCheckBig className="size-4 text-[#a78bfa]" /> {project.name} is on {where} — verify it
           </DialogTitle>
-          <DialogDescription>Open the site and tick each fix off as you confirm it works.</DialogDescription>
+          <DialogDescription>Open the site and mark each fix ✓ fixed or ✗ needs work as you check it.</DialogDescription>
         </DialogHeader>
         <VerifyChecklist projectId={project.id} ship={ship} project={project} />
         {promoteHint && <p className="text-[11.5px] text-[#fbbf24]/85">{promoteHint}</p>}

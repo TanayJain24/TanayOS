@@ -7,10 +7,11 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { ArrowRight, CircleCheck, ExternalLink, X } from "lucide-react";
+import { ArrowRight, CircleCheck, ExternalLink, PanelRight, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { ackShip, openUrl } from "@/lib/actions";
-import { hostOf, taskDoneSummary } from "@/lib/ship";
+import { verifyOnStaging } from "@/lib/extension";
+import { hostOf, taskDoneSummary, verifyTarget } from "@/lib/ship";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -35,6 +36,7 @@ function useTaskDone(projectId: string) {
   const agentSummary = useStore((s) => (ship?.agent_id ? s.agents.find((a) => a.id === ship.agent_id)?.summary : null));
   return {
     ship,
+    verify: ship?.report?.fixed.length ? verifyTarget(ship, project?.staging_url) : null,
     name: project?.name ?? projectId,
     color: project?.color ?? GREEN,
     summary: ship ? taskDoneSummary(ship, agentSummary) : "",
@@ -42,14 +44,39 @@ function useTaskDone(projectId: string) {
 }
 
 /** Open localhost / Review / dismiss. Every action acknowledges the notice. */
-function TaskDoneActions({ projectId, url, onDone, className }: { projectId: string; url: string | null; onDone?: () => void; className?: string }) {
+function TaskDoneActions({
+  projectId,
+  url,
+  verify,
+  onDone,
+  className,
+}: {
+  projectId: string;
+  url: string | null;
+  verify?: { url: string; label: string } | null;
+  onDone?: () => void;
+  className?: string;
+}) {
   const ack = () => {
     onDone?.();
     void ackShip(projectId);
   };
   return (
-    <div className={cn("flex items-center gap-1.5", className)}>
-      {url && (
+    <div className={cn("flex flex-wrap items-center gap-1.5", className)}>
+      {verify && (
+        <button
+          type="button"
+          onClick={() => {
+            verifyOnStaging(verify.url, projectId); // synchronous in the click handler
+            ack();
+          }}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#a78bfa] px-2.5 text-[12px] font-medium text-black transition-colors hover:bg-[#a78bfa]/85"
+          title={verify.url}
+        >
+          <PanelRight className="size-3.5" /> {verify.label}
+        </button>
+      )}
+      {url && url !== verify?.url && (
         <button
           type="button"
           onClick={() => {
@@ -91,7 +118,7 @@ function DismissButton({ projectId, onDone }: { projectId: string; onDone?: () =
 }
 
 function TaskDoneToast({ projectId }: { projectId: string }) {
-  const { ship, name, summary } = useTaskDone(projectId);
+  const { ship, name, summary, verify } = useTaskDone(projectId);
   if (!ship) return null;
   return (
     <div
@@ -110,7 +137,7 @@ function TaskDoneToast({ projectId }: { projectId: string }) {
           <DismissButton projectId={projectId} />
         </div>
         <p className="mt-0.5 truncate text-[12.5px] text-white/60">{summary}</p>
-        <TaskDoneActions projectId={projectId} url={ship.local_url} className="mt-2.5" />
+        <TaskDoneActions projectId={projectId} url={ship.local_url} verify={verify} className="mt-2.5" />
       </div>
     </div>
   );
@@ -162,7 +189,7 @@ export function TaskDonePill() {
 }
 
 function TaskDoneRow({ projectId, onDone }: { projectId: string; onDone: () => void }) {
-  const { ship, name, color, summary } = useTaskDone(projectId);
+  const { ship, name, color, summary, verify } = useTaskDone(projectId);
   if (!ship) return null;
   return (
     <div className="rounded-lg border border-white/[0.07] bg-black/25 p-2.5">
@@ -172,7 +199,7 @@ function TaskDoneRow({ projectId, onDone }: { projectId: string; onDone: () => v
         <DismissButton projectId={projectId} onDone={onDone} />
       </div>
       <p className="mt-0.5 truncate text-[12px] text-white/50">{summary}</p>
-      <TaskDoneActions projectId={projectId} url={ship.local_url} onDone={onDone} className="mt-2" />
+      <TaskDoneActions projectId={projectId} url={ship.local_url} verify={verify} onDone={onDone} className="mt-2" />
     </div>
   );
 }

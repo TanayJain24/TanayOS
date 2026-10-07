@@ -6,7 +6,7 @@ from enum import Enum
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def now() -> datetime:
@@ -85,6 +85,9 @@ class ProjectConfig(BaseModel):
     skills: list[str] = []
     color: str | None = None  # hex accent for the UI node
     ship: ShipConfig = ShipConfig()
+    # extra origins (scheme+host+port, e.g. the real Vercel staging URL) that map to this project for
+    # GET /api/review/match (the Chrome side panel's "which project is this tab?")
+    review_origins: list[str] = []
 
 
 ShipStage = Literal[
@@ -111,13 +114,45 @@ class ShipStep(BaseModel):
     finished_at: datetime | None = None
 
 
+ReviewVerdict = Literal["unchecked", "fixed", "needs_work"]
+
+
+class ReviewSummary(BaseModel):
+    """Counts over ShipState.report.fixed (recomputed on every ship state change)."""
+    total: int = 0
+    fixed: int = 0
+    needs_work: int = 0
+    unchecked: int = 0
+
+
 class ReportItem(BaseModel):
     title: str  # e.g. "Race the AI: countdown never starts"
     detail: str = ""  # what was changed / why
     files: list[str] = []
     how_to_verify: str = ""  # concrete steps to check it on staging / localhost
     blocker: str = ""  # for not_fixed items: what stopped it / what's needed
-    checked: bool = False  # user ticked it off while verifying
+    verdict: ReviewVerdict = "unchecked"  # the user's verdict while verifying on the running site
+    note: str = ""  # the user's note (sent back to Claude for needs_work items)
+    checked: bool = False  # back-compat: mirrors verdict == "fixed"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_checked(cls, data: Any) -> Any:
+        # state saved before verdicts existed: checked=True means the user verified it
+        if isinstance(data, dict) and "verdict" not in data and data.get("checked"):
+            data = {**data, "verdict": "fixed"}
+        return data
+
+    @model_validator(mode="after")
+    def _mirror_checked(self) -> "ReportItem":
+        self.checked = self.verdict == "fixed"
+        return self
+
+    def set_verdict(self, verdict: ReviewVerdict, note: str | None = None) -> None:
+        self.verdict = verdict
+        self.checked = verdict == "fixed"
+        if note is not None:
+            self.note = note
 
 
 class ShipReport(BaseModel):
@@ -152,7 +187,21 @@ class ShipState(BaseModel):
     # Open questions from the last run (report.questions, else a trailing "…?" addressed to the user).
     # Cleared when the user sends a chat message routed to this project, by POST .../attention/clear, or the next run.
     questions: list[str] = []
+    review: ReviewSummary = ReviewSummary()  # verdict counts over report.fixed
+    # True once a send-back run (POST .../ship/send-back) started for the current needs_work items: hides the
+    # needs_work attention. Reset when the user marks another item needs_work or a new report arrives.
+    sent_back: bool = False
     updated_at: datetime = Field(default_factory=now)
+
+    def recompute_review(self) -> ReviewSummary:
+        items = self.report.fixed if self.report else []
+        self.review = ReviewSummary(
+            total=len(items),
+            fixed=sum(1 for i in items if i.verdict == "fixed"),
+            needs_work=sum(1 for i in items if i.verdict == "needs_work"),
+            unchecked=sum(1 for i in items if i.verdict == "unchecked"),
+        )
+        return self.review
 
 
 # ---------- Runtime entities (SQLite) ----------
@@ -171,6 +220,7 @@ AttentionKind = Literal[
     "task_done",           # ShipState.ready_notice: a run finished, localhost is up
     "checks_failed",       # ship stage checks_failed
     "needs_answer",        # the agent ended by asking the user something (ShipState.questions)
+    "needs_work",          # the user marked report items needs_work and hasn't sent them back yet
     "needs_confirmation",  # latest assistant chat message for the project has an unclicked suggested_command
     "agent_failed",        # ship stage failed
 ]

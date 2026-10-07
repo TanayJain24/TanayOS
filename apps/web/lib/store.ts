@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import type { Health } from "./api";
-import { asProgress } from "./progress";
+import { asProgress, reviewOf } from "./progress";
 import type {
   Agent,
   AgentStatus,
@@ -12,6 +12,7 @@ import type {
   DevServerStatus,
   ModelInfo,
   Project,
+  ReviewVerdict,
   ShipConfig,
   ShipState,
   Task,
@@ -85,6 +86,8 @@ interface State {
   setDevServer: (projectId: string, status: DevServerStatus) => void;
   /** Optimistically tick a ship report item (does not bump updated_at, so the server's answer still wins). */
   setReportChecked: (projectId: string, section: "fixed" | "not_fixed", index: number, checked: boolean) => void;
+  /** Optimistically set a report item's verdict (+ note); recomputes ShipState.review. Does not bump updated_at. */
+  setReportVerdict: (projectId: string, section: "fixed" | "not_fixed", index: number, verdict: ReviewVerdict, note?: string) => void;
 }
 
 function upsert<T extends { id: string }>(list: T[], item: Partial<T> & { id: string }, prepend = false): T[] {
@@ -168,6 +171,20 @@ export const useStore = create<State>((set) => ({
       if (!ship?.report || !items?.[index]) return s;
       const next = items.map((it, i) => (i === index ? { ...it, checked } : it));
       return { ships: { ...s.ships, [projectId]: { ...ship, report: { ...ship.report, [section]: next } } } };
+    }),
+
+  setReportVerdict: (projectId, section, index, verdict, note) =>
+    set((s) => {
+      const ship = s.ships[projectId];
+      const items = ship?.report?.[section];
+      if (!ship?.report || !items?.[index]) return s;
+      const next = items.map((it, i) =>
+        i === index ? { ...it, verdict, checked: verdict === "fixed", ...(note !== undefined ? { note } : {}) } : it,
+      );
+      const report = { ...ship.report, [section]: next };
+      // marking another item needs_work re-arms the "Needs work" attention (mirrors the server)
+      const sent_back = verdict === "needs_work" && items[index].verdict !== "needs_work" ? false : ship.sent_back;
+      return { ships: { ...s.ships, [projectId]: { ...ship, report, review: reviewOf(report), sent_back } } };
     }),
 
   upsertProject: (p) => set((s) => ({ projects: upsert(s.projects, p) })),

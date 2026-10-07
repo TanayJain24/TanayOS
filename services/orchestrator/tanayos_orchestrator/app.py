@@ -28,7 +28,7 @@ from tanayos_core.models import (
 )
 
 from . import fallbacks
-from .app_helpers import merged_models, usage_summary
+from .app_helpers import merged_models, review_match_project, usage_summary
 from .chat import ChatService
 from .settings import load_settings
 from .ship import ShipError, ship_enabled
@@ -56,7 +56,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="TanayOS Orchestrator", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
-    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+    CORSMiddleware, allow_origins=CORS_ORIGINS,
+    allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
 )
 
 
@@ -382,7 +383,7 @@ async def ship_ack(project_id: str, request: Request) -> dict[str, Any]:
 
 
 class AttentionClearBody(BaseModel):
-    kind: Literal["ready_to_push", "task_done", "checks_failed", "needs_answer", "needs_confirmation",
+    kind: Literal["ready_to_push", "task_done", "checks_failed", "needs_answer", "needs_work", "needs_confirmation",
                   "agent_failed"] | None = None
 
 
@@ -412,6 +413,46 @@ async def ship_report_check(project_id: str, body: ReportCheckBody, request: Req
     orch = O(request)
     st = await orch.ship.check_report_item(_cfg_or_404(orch, project_id), body.section, body.index, body.checked)
     return st.model_dump(mode="json")
+
+
+class ReportVerdictBody(BaseModel):
+    section: Literal["fixed", "not_fixed"]
+    index: int
+    verdict: Literal["unchecked", "fixed", "needs_work"]
+    note: str | None = None  # omitted = keep the current note
+
+
+@app.post("/api/projects/{project_id}/ship/report/verdict")
+async def ship_report_verdict(project_id: str, body: ReportVerdictBody, request: Request) -> dict[str, Any]:
+    """The user's verdict (+ note) on one report item from the side panel (persisted; publishes ship.updated)."""
+    orch = O(request)
+    st = await orch.ship.set_verdict(_cfg_or_404(orch, project_id), body.section, body.index, body.verdict,
+                                     body.note)
+    return st.model_dump(mode="json")
+
+
+class SendBackBody(BaseModel):
+    note: str | None = None
+
+
+@app.post("/api/projects/{project_id}/ship/send-back")
+async def ship_send_back(project_id: str, request: Request, body: SendBackBody | None = None) -> dict[str, Any]:
+    """Start (or queue) a follow-up Claude run for every needs_work item ->
+    {status: "started"|"queued", agent_id?, position?, items}."""
+    orch = O(request)
+    return await orch.ship.send_back(_cfg_or_404(orch, project_id), body.note if body else None)
+
+
+@app.get("/api/review/match")
+async def review_match(request: Request, url: str = Query(..., min_length=1)) -> dict[str, Any]:
+    """Which project is this browser tab? Matches the page origin against ship links, local_url, staging_url and
+    review_origins; a project whose ship has a report wins. -> {project_id, project_name, ship}."""
+    orch = O(request)
+    cfg = review_match_project(orch, url)
+    if cfg is None:
+        raise HTTPException(404, f"no project matches {url!r}")
+    st = await orch.ship.refresh(cfg) if ship_enabled(cfg) else orch.ship.state(cfg)
+    return {"project_id": cfg.id, "project_name": cfg.name, "ship": st.model_dump(mode="json")}
 
 
 @app.get("/api/projects/{project_id}/dev-server")

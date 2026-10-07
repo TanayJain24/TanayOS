@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TanayOS Verify</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+    <script type="module" src="sidepanel.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon32.png" width="16" height="16" alt="" />
+        <span>TanayOS Verify</span>
+      </div>
+      <div class="conn" id="conn" title="Connecting to TanayOS…">
+        <span class="conn-dot"></span><span class="conn-label">Connecting</span>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1" aria-live="polite"></main>
+
+    <footer id="footer" class="footer" hidden></footer>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+  </body>
+</html>

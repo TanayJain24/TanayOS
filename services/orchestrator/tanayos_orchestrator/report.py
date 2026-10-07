@@ -185,6 +185,33 @@ def _one_line(s: str, n: int = 160) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+one_line = _one_line
+
+
+def send_back_prompt(cfg: ProjectConfig, items: list[ReportItem], note: str | None = None) -> str:
+    """Follow-up prompt for POST .../ship/send-back: every needs_work item with what Claude said it did and the
+    user's note. The workspace rules + ship-report instructions are appended by the normal in-place path."""
+    lines = ["The user verified your previous fixes on the running site. These still need work:", ""]
+    for n, i in enumerate(items, 1):
+        lines.append(f"{n}. {i.title}")
+        if i.detail or i.files:
+            said = i.detail.strip() or "(no detail given)"
+            if i.files:
+                said += f" (files: {', '.join(i.files)})"
+            lines.append(f"   What you said you did: {said}")
+        if i.blocker:
+            lines.append(f"   Blocker you reported: {i.blocker}")
+        if i.how_to_verify:
+            lines.append(f"   How to verify: {i.how_to_verify}")
+        lines.append(f"   User's note: {i.note.strip() or '(none; it still does not work as expected)'}")
+        lines.append("")
+    if note and note.strip():
+        lines += [f"Overall note from the user: {note.strip()}", ""]
+    lines.append(f"Fix them properly in {cfg.name}; same workspace rules as before (work in place, commit, do NOT "
+                 "push). End with a ship-report covering every item above.")
+    return "\n".join(lines)
+
+
 def ready_message(cfg: ProjectConfig, st: ShipState, failed_checks: list[str] | None = None) -> str:
     r = st.report or ShipReport()
     lines: list[str] = []
@@ -229,8 +256,11 @@ def pushed_message(cfg: ProjectConfig, st: ShipState, branch: str | None) -> str
         lines.append("\nNot fixed:")
         for i in r.not_fixed[:8]:
             lines.append(f"- {_one_line(i.title, 120)}" + (f" — {_one_line(i.blocker, 160)}" if i.blocker else ""))
+    if r.fixed:
+        lines.append("\nVerify with the TanayOS side panel on that page.")
     return "\n".join(lines)
 
 
 __all__ = ["REPORT_INSTRUCTIONS", "NO_REPORT_NOTE", "workspace_note", "preexisting_note", "parse_porcelain",
-           "parse_ship_report", "trailing_questions", "build_links", "ready_message", "pushed_message"]
+           "parse_ship_report", "trailing_questions", "build_links", "ready_message", "pushed_message",
+           "send_back_prompt", "one_line"]

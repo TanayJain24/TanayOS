@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("tanayos.attention")
 
 # most urgent first (the UI sorts projects by their first item)
-PRIORITY = ["needs_answer", "needs_confirmation", "checks_failed", "agent_failed", "ready_to_push", "task_done"]
+PRIORITY = ["needs_answer", "needs_work", "needs_confirmation", "checks_failed", "agent_failed", "ready_to_push", "task_done"]
 CONFIRM_MAX_AGE = timedelta(hours=48)  # an old "Start Claude on X?" button stops glowing
 CONVERSATIONS_SCANNED = 30
 MESSAGES_PER_CONVERSATION = 8
@@ -38,6 +38,11 @@ def ship_attention(st: ShipState, project_name: str) -> list[ProjectAttention]:
     if st.questions:
         q = st.questions[0] + (f" (+{len(st.questions) - 1} more)" if len(st.questions) > 1 else "")
         out.append(ProjectAttention(kind="needs_answer", message=q, created_at=at))
+    needs_work = sum(1 for i in st.report.fixed if i.verdict == "needs_work") if st.report else 0
+    if needs_work and not st.sent_back:
+        out.append(ProjectAttention(kind="needs_work", created_at=at, url=st.local_url,
+                                    message=f"{needs_work} item{'s' if needs_work != 1 else ''} need"
+                                            f"{'s' if needs_work == 1 else ''} work"))
     if st.stage == "checks_failed":
         failed = [s.name for s in st.steps if s.status == "failed"]
         out.append(ProjectAttention(kind="checks_failed", created_at=at,

@@ -1,6 +1,7 @@
 // Project "attention": why a project wants the user (ready to push, task done, a question, a pending
 // "Start Claude?" button, failures). The orchestrator derives it (Project.attention); in mock mode or with an
 // older server we derive the same thing here from ShipState + the open chat.
+import { shipReview } from "./progress";
 import type { AttentionKind, ChatMessage, Project, ProjectAttention, ShipState } from "./types";
 
 export const ATTENTION: Record<AttentionKind, { label: string; short: string; color: string }> = {
@@ -8,12 +9,21 @@ export const ATTENTION: Record<AttentionKind, { label: string; short: string; co
   needs_confirmation: { label: "Confirm start", short: "Confirm", color: "#7c9cff" },
   checks_failed: { label: "Checks failed", short: "Checks", color: "#fb923c" },
   agent_failed: { label: "Run failed", short: "Failed", color: "#f87171" },
+  needs_work: { label: "Needs work", short: "Fix", color: "#f59e0b" },
   ready_to_push: { label: "Ready to push", short: "Push", color: "#4ade80" },
   task_done: { label: "Task done", short: "Done", color: "#4ade80" },
 };
 
 /** Most urgent first (same order as the orchestrator's attention.PRIORITY). */
-export const ATTENTION_PRIORITY: AttentionKind[] = ["needs_answer", "needs_confirmation", "checks_failed", "agent_failed", "ready_to_push", "task_done"];
+export const ATTENTION_PRIORITY: AttentionKind[] = [
+  "needs_answer",
+  "needs_confirmation",
+  "checks_failed",
+  "agent_failed",
+  "needs_work",
+  "ready_to_push",
+  "task_done",
+];
 
 const byPriority = (a: ProjectAttention, b: ProjectAttention) => ATTENTION_PRIORITY.indexOf(a.kind) - ATTENTION_PRIORITY.indexOf(b.kind);
 
@@ -45,6 +55,11 @@ export function shipAttention(ship: ShipState | undefined, projectName: string):
   } else if (ship.stage === "ready_to_push") {
     const n = ship.commits_ahead;
     out.push({ kind: "ready_to_push", message: n ? `${n} commit${n === 1 ? "" : "s"} ready to push` : "Ready to review", created_at: at, url: ship.local_url });
+  }
+  const review = shipReview(ship);
+  if (review.needs_work > 0 && !ship.sent_back) {
+    const n = review.needs_work;
+    out.push({ kind: "needs_work", message: `${n} item${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} work`, created_at: at });
   }
   if (ship.ready_notice) {
     const summary = (ship.report?.summary || `${projectName}: Claude finished`).split(/\s+/).join(" ").slice(0, 200);

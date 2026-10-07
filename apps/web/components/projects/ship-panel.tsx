@@ -31,7 +31,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Dot } from "@/components/common/status";
 import { TaskDoneBadge } from "@/components/shell/task-done";
 import { reportCounts } from "@/lib/progress";
-import { PreexistingCallout, ReportCompactLine, ReportReview, VerifyChecklist, VerifyDialog, shipLinks } from "./ship-report";
+import { PreexistingCallout, ReportCompactLine, ReportReview, VerifyChecklist, VerifyDialog, VerifyStagingButton, shipLinks } from "./ship-report";
 
 const POST_PUSH: ShipStage[] = ["pushed", "promoting", "promoted"];
 
@@ -96,6 +96,8 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
   const localReady =
     !!ship.local_url && ["ready_to_push", "pushing", "pushed", "promoting", "promoted", "checks_failed"].includes(ship.stage);
   const taskDone = !!ship.ready_notice;
+  // pre-push (or compact) "Verify on staging"; post-push the full panel shows it inside the checklist
+  const showVerifyStaging = !!report?.fixed.length && !stageBusy && (compact || !postPush);
   // Opening is always the user's click (window.open inside the handler); it also acknowledges "Task done".
   const openLocal = () => {
     openUrl(ship.local_url);
@@ -115,6 +117,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           <ExternalLink /> Open {hostOf(ship.local_url)}
         </Button>
       )}
+      {showVerifyStaging && !(taskDone && !compact) && <VerifyStagingButton projectId={projectId} ship={ship} project={project} onOpened={() => void ackShip(projectId)} />}
       {hasVerify && (
         <Button
           size="sm"
@@ -126,6 +129,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           {counts.fixed > 0 && (
             <span className="font-mono text-[10.5px] text-[#c4b5fd]/70 tabular-nums">
               {counts.verified}/{counts.fixed}
+              {counts.needsWork > 0 && <span className="text-[#f59e0b]"> · {counts.needsWork}✗</span>}
             </span>
           )}
         </Button>
@@ -187,6 +191,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
         config={config}
         label={promoteLabel}
         hint={promoteHint}
+        review={counts}
         busy={busy === "promote"}
         onConfirm={async () => {
           await run("promote", () => promoteShip(projectId), "Promote failed");
@@ -249,6 +254,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
                   <ExternalLink /> Open {hostOf(ship.local_url)}
                 </Button>
               )}
+              {!!report?.fixed.length && <VerifyStagingButton projectId={projectId} ship={ship} project={project} onOpened={() => void ackShip(projectId)} />}
               <Button size="sm" variant="ghost" className="text-white/50" onClick={() => void ackShip(projectId)}>
                 Dismiss
               </Button>
@@ -564,6 +570,7 @@ function PromoteDialog({
   config,
   label,
   hint,
+  review,
   busy,
   onConfirm,
 }: {
@@ -573,10 +580,12 @@ function PromoteDialog({
   config: ShipConfig | undefined;
   label: string;
   hint?: string | null;
+  review?: { fixed: number; verified: number; needsWork: number; unchecked: number };
   busy: boolean;
   onConfirm: () => void;
 }) {
   const [verified, setVerified] = useState(false);
+  const warn = !!review && (review.needsWork > 0 || review.unchecked > 0);
   const change = (o: boolean) => {
     if (!o) setVerified(false);
     onOpenChange(o);
@@ -598,10 +607,32 @@ function PromoteDialog({
           </li>
           <li>• Fast-forward only, never forced. It fails if main has diverged.</li>
         </ul>
-        {hint && (
-          <p className="flex items-center gap-1.5 text-[12px] text-[#fbbf24]/90">
-            <ListChecks className="size-3.5" /> {hint}
-          </p>
+        {warn && review ? (
+          <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#f59e0b]/35 bg-[#f59e0b]/[0.08] px-3 py-2 text-[12px] text-[#fcd34d]">
+            <ListChecks className="mt-0.5 size-3.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="font-medium">Not everything on staging checked out yet.</div>
+              <ul className="mt-0.5 text-[#fcd34d]/85">
+                {review.needsWork > 0 && (
+                  <li>
+                    • {review.needsWork} item{review.needsWork === 1 ? "" : "s"} marked needs work
+                  </li>
+                )}
+                {review.unchecked > 0 && (
+                  <li>
+                    • {review.unchecked} of {review.fixed} not verified yet
+                  </li>
+                )}
+              </ul>
+              <div className="mt-0.5 text-[11px] text-white/40">You can still promote — this is just a heads-up.</div>
+            </div>
+          </div>
+        ) : (
+          hint && (
+            <p className="flex items-center gap-1.5 text-[12px] text-[#fbbf24]/90">
+              <ListChecks className="size-3.5" /> {hint}
+            </p>
+          )
         )}
         <label className="flex cursor-pointer items-center gap-2 text-sm text-white/80 select-none">
           <input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} className="size-4 accent-[#f87171]" />

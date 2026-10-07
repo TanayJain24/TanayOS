@@ -67,3 +67,15 @@ export function taskDoneSummary(ship: ShipState, agentSummary?: string | null): 
   if (first) return first;
   return ship.local_url ? `Running on ${hostOf(ship.local_url)}` : "Ready to review.";
 }
+
+/** Where "Verify" opens: the "Staging" link, else the local URL, else the project's staging_url. */
+export function verifyTarget(
+  ship: ShipState | null | undefined,
+  stagingUrl?: string | null,
+): { url: string; label: string; staging: boolean } | null {
+  const staging = ship?.links?.find((l) => /staging/i.test(l.label))?.url;
+  if (staging) return { url: staging, label: "Verify on staging", staging: true };
+  if (ship?.local_url) return { url: ship.local_url, label: `Verify on ${hostOf(ship.local_url)}`, staging: false };
+  if (stagingUrl) return { url: stagingUrl, label: "Verify on staging", staging: true };
+  return null;
+}

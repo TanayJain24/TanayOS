@@ -10,6 +10,8 @@ import type {
   ModelInfo,
   Project,
   ProjectConfig,
+  ReviewVerdict,
+  SendBackResult,
   ShipConfig,
   ShipState,
   Task,
@@ -102,6 +104,12 @@ export const api = {
   /** Tick / untick a report item while verifying. Returns the updated ShipState. */
   shipReportCheck: (id: string, body: { section: "fixed" | "not_fixed"; index: number; checked: boolean }) =>
     request<ShipState>(`/projects/${pid(id)}/ship/report/check`, { method: "POST", body: json(body) }),
+  /** Verdict on a report item (✓ fixed / ✗ needs work / back to unchecked) + the user's note. Returns the updated ShipState. */
+  shipReportVerdict: (id: string, body: { section: "fixed" | "not_fixed"; index: number; verdict: ReviewVerdict; note?: string }) =>
+    request<ShipState>(`/projects/${pid(id)}/ship/report/verdict`, { method: "POST", body: json(body) }),
+  /** Start (or queue) a follow-up Claude run for every needs_work item. 409 when there are none. */
+  shipSendBack: (id: string, note?: string) =>
+    request<SendBackResult>(`/projects/${pid(id)}/ship/send-back`, { method: "POST", body: json(note ? { note } : {}), timeoutMs: 60000 }),
   devServer: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server`),
   /** Clear the "Task done" notice. Returns the updated ShipState. */
   shipAck: (id: string) => request<ShipState>(`/projects/${pid(id)}/ship/ack`, { method: "POST" }),

@@ -20,7 +20,8 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`dark ${GeistSans.variable} ${GeistMono.variable} h-full antialiased`}>
+    // the TanayOS Verify extension marks <html data-tanayos-extension="1"> before hydration
+    <html lang="en" suppressHydrationWarning className={`dark ${GeistSans.variable} ${GeistMono.variable} h-full antialiased`}>
       <body className="min-h-full font-sans">
         <Providers>
           <div className="flex min-h-dvh">

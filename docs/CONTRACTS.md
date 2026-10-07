@@ -210,3 +210,23 @@ event `project_id` set): on `ready_to_push` / `checks_failed` a short summary (p
 blockers, links, "Review then click **Push**" or the failed checks); after a successful push
 "Pushed **<project>** to `<branch>`. Verify on <link>:" + `- [ ] title — how_to_verify` lines + "Not fixed:" with
 blockers.
+
+## Verify on staging (Chrome extension side panel)
+
+The checklist lives in Chrome's **side panel** (browser UI, never injected into the site). Extension source: `extension/`
+(MV3, plain JS, no build step; loaded once via chrome://extensions → Developer mode → Load unpacked).
+
+Model changes:
+- `ReportItem.verdict: "unchecked" | "fixed" | "needs_work"` (default "unchecked") and `ReportItem.note: str` (user's note).
+  `checked` stays for back-compat and mirrors `verdict == "fixed"`.
+- `ShipState.review: {total, fixed, needs_work, unchecked}` computed over `report.fixed` items.
+- New attention kind `needs_work` (message "N items need work") while any item is needs_work and no follow-up run started since.
+
+REST:
+| POST | `/projects/{id}/ship/report/verdict` | `{section: "fixed"\|"not_fixed", index, verdict, note?}` | `ShipState` |
+| GET | `/review/match?url=<page url>` | | `{project_id, project_name, ship: ShipState}` or 404 — matches the page's origin (scheme+host+port) against `ship.links[].url`, `ship.local_url`, the project's `staging_url`, and `review_origins` |
+| POST | `/projects/{id}/ship/send-back` | `{note?}` | `{status: "started"\|"queued", agent_id?, position?, items: int}` — starts a follow-up Claude run (normal ship workflow, in place) whose prompt lists every needs_work item (title, original detail/files, how_to_verify, the user's note) + optional overall note. 409 if no needs_work items. Also posts a chat.message to the conversation that started the original run. |
+
+`ProjectConfig.review_origins: list[str]` (optional) — extra origins (e.g. the real Vercel staging URL) that map to the project.
+WS: everything rides on `ship.updated` (+ `project.updated` for attention). The extension connects to `ws://127.0.0.1:4200/ws`.
+Promote dialog (UI) warns when review.needs_work > 0 or review.unchecked > 0 (doesn't block).

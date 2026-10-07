@@ -3,7 +3,7 @@
 // User actions. Each one talks to the orchestrator in live mode and degrades to
 // mock behaviour when the backend is offline.
 
-import { api, type ProjectDetail, type QueuedStart } from "./api";
+import { api, ApiError, type ProjectDetail, type QueuedStart } from "./api";
 import {
   emitMockEvent,
   mockConversationMessages,
@@ -22,7 +22,8 @@ import {
 import { MOCK_DIFF, mockId, mockReply } from "./mock";
 import { chatTitle, isAgentActive, useStore } from "./store";
 import { attentionKey } from "./attention";
-import type { Agent, AttentionKind, ChatAttachment, ChatMessage, ProjectAttention, ShipState } from "./types";
+import { verdictOf } from "./progress";
+import type { Agent, AttentionKind, ChatAttachment, ChatMessage, ProjectAttention, ReviewVerdict, SendBackResult, ShipState } from "./types";
 
 const get = () => useStore.getState();
 const isLive = () => get().mode === "live";
@@ -342,6 +343,60 @@ export async function checkReportItem(id: string, section: "fixed" | "not_fixed"
     get().setReportChecked(id, section, index, !checked);
     throw err;
   }
+}
+
+/** Verdict on a report item (✓ fixed / ✗ needs work / unchecked) + note: optimistic, reverted if the server refuses. */
+export async function setReportVerdict(
+  id: string,
+  section: "fixed" | "not_fixed",
+  index: number,
+  verdict: ReviewVerdict,
+  note?: string,
+): Promise<void> {
+  const before = get().ships[id]?.report?.[section]?.[index];
+  if (!before) return;
+  get().setReportVerdict(id, section, index, verdict, note);
+  if (!isLive()) return;
+  try {
+    let state: ShipState;
+    try {
+      state = await api.shipReportVerdict(id, { section, index, verdict, ...(note !== undefined ? { note } : {}) });
+    } catch (err) {
+      // older server without /report/verdict: fixed/unchecked still map onto the checkbox endpoint
+      if (!(err instanceof ApiError && (err.status === 404 || err.status === 405)) || verdict === "needs_work") throw err;
+      state = await api.shipReportCheck(id, { section, index, checked: verdict === "fixed" });
+    }
+    if (state && typeof state === "object" && "stage" in state) get().upsertShip(state);
+  } catch (err) {
+    get().setReportVerdict(id, section, index, verdictOf(before), before.note ?? "");
+    throw err;
+  }
+}
+
+/** Mock: the prompt the server would build for a send-back run. */
+function sendBackPrompt(ship: ShipState, note?: string): { prompt: string; items: number } {
+  const items = (ship.report?.fixed ?? []).filter((it) => verdictOf(it) === "needs_work");
+  const lines = [`Follow-up from verification — ${items.length} item${items.length === 1 ? "" : "s"} still need work:`];
+  for (const it of items) lines.push(`- ${it.title}${it.note ? ` — user: ${it.note}` : ""}`);
+  if (note) lines.push("", note);
+  return { prompt: lines.join("\n"), items: items.length };
+}
+
+/** "Send N back to Claude": a follow-up run for every needs_work item (started, or queued behind a running agent). */
+export async function sendBackToClaude(id: string, note?: string): Promise<SendBackResult> {
+  if (isLive()) {
+    const res = await api.shipSendBack(id, note);
+    void loadShip(id); // ship.updated normally covers this; refresh in case the socket is down
+    return res;
+  }
+  const ship = get().ships[id];
+  if (!ship) throw new Error("No ship state for this project");
+  const { prompt, items } = sendBackPrompt(ship, note);
+  if (!items) throw new Error("Nothing is marked “needs work”");
+  emitMockEvent({ type: "ship.updated", project_id: id, agent_id: ship.agent_id, data: { ...ship, sent_back: true, updated_at: new Date().toISOString() } as unknown as Record<string, unknown> });
+  const res = await startAgent(id, prompt);
+  if ("queued" in res && res.queued) return { status: "queued", position: res.position, items };
+  return { status: "started", agent_id: (res as Agent).id, items };
 }
 
 export async function loadDevServer(id: string): Promise<void> {
