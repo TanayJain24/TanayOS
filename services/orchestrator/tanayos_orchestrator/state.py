@@ -61,7 +61,7 @@ class Orchestrator:
         self.project_load_errors: dict[str, str] = {}
         from .ship import ShipService  # local import: ship.py type-hints Orchestrator
 
-        self.devservers = DevServerManager(settings.data_dir)
+        self.devservers = DevServerManager(settings.data_dir, publish=self.bus.publish)  # re-adopts running servers
         self.ship = ShipService(self, self.devservers)
         from .attention import AttentionService
 
@@ -102,7 +102,7 @@ class Orchestrator:
         except Exception as exc:
             log.error("ship shutdown failed: %r", exc)
         try:
-            await self.devservers.shutdown()  # only servers TanayOS started; user-started ones keep running
+            await self.devservers.shutdown()  # dev servers keep running (re-adopted on the next start)
         except Exception as exc:
             log.error("dev server shutdown failed: %r", exc)
         self.db.close()
@@ -395,7 +395,7 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ events
     async def on_event(self, e: Event) -> None:
-        if e.type == "agent.progress":
+        if e.type in ("agent.progress", "devserver.status"):
             return  # high-volume + derived: the live Agent.progress (and agent state.json) hold the latest
         if e.type == "project.updated" and e.data.get("reason") == "attention":
             return  # derived live push, not activity

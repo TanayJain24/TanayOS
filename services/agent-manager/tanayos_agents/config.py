@@ -64,6 +64,7 @@ class AgentSettings:
     extra_args: list[str] = field(default_factory=list)
     git_bin: str = "git"
     buffer_chunks: int = 5000
+    result_grace_s: float = 8.0  # after Claude's final result, wait this long for exit, then end it
     progress_interval_s: float = 0.5  # agent.progress throttle (todo/subagent changes publish immediately)
     stop_grace_s: float = 5.0
     cols: int = 120

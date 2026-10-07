@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import re
@@ -23,6 +24,13 @@ from tanayos_core.models import (
 from . import fallbacks
 from .db import start_of_today_utc
 from .state import Orchestrator
+
+try:  # the router package owns the phrasing rules; keep chat working if it's unavailable
+    from tanayos_router.rules import is_site_action
+except ImportError:  # pragma: no cover
+    def is_site_action(text: str) -> bool:
+        return bool(re.search(r"\b(localhost|site|dev\s*server)\b", text)) and bool(
+            re.search(r"\b(down|not working|isnt working|refresh|restart|start)\b", text))
 
 log = logging.getLogger("tanayos.chat")
 
@@ -656,9 +664,31 @@ class ChatService:
             cfg = self.orch.resolve_project(m.group(2))
             if cfg:
                 return await self._launch(req, cfg, m.group(3), None, decision.skills or cfg.skills, decision)
+        cfg = self.orch.project_config(decision.project) if decision.project else None
+        if cfg is not None and cfg.development and is_site_action(text.lower()):
+            return await self._site(req, cfg, decision)
         if re.search(r"\b(status|show|list)\b", text, re.I):
             return self._reply(req, await fmt_status(self.orch, decision.project), route=decision)
         return None  # fall through to the answerer
+
+    async def _site(self, req: ChatRequest, cfg: ProjectConfig, decision: RouterDecision) -> ChatMessage:
+        """Start (or restart, if it's up but broken) the project's dev server; reply with a launch link."""
+        ds = self.orch.devservers
+        restart = re.search(r"\b(restart|refresh|reload|relaunch)\b", req.message, re.I)
+        st = await asyncio.to_thread(ds.status, cfg)
+        if restart and st.get("running") and st.get("managed"):
+            await ds.restart(cfg)
+            verb = "Restarting"
+        else:
+            info = await ds.ensure(cfg)
+            verb = "Already up:" if info.get("state") == "ready" else "Starting"
+        launch = f"/launch?project={cfg.id}"
+        note = " (it was started outside TanayOS, so I left it running)" if st.get("running") and not st.get("managed") else ""
+        return self._reply(
+            req, f"{verb} **{cfg.name}** at {st.get('url') or 'localhost'}{note}. "
+                 f"[Open it]({launch}) — the page waits until the site actually loads.",
+            route=decision,
+        )
 
     async def answer(self, req: ChatRequest, decision: RouterDecision) -> ChatMessage:
         orch = self.orch

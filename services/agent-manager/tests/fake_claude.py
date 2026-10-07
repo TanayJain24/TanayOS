@@ -89,6 +89,12 @@ if mode == "ok":
           "total_cost_usd": 0.0123, "num_turns": 2, "duration_ms": 1500,
           "usage": {"input_tokens": 10, "output_tokens": 20}, "session_id": "sess-1"})
     sys.exit(0)
+elif mode == "linger":
+    # prints its final result, then stays alive (like a session that left `npm run dev` running)
+    emit({"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "Started the server."}]}})
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "Server is up."})
+    while True:
+        time.sleep(0.1)
 elif mode == "fail":
     print("boom: something broke", file=sys.stderr, flush=True)
     sys.exit(3)

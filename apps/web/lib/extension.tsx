@@ -8,6 +8,7 @@ import { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { PanelRight } from "lucide-react";
+import { launchHref } from "./launch";
 
 const TIP_KEY = "tanayos.verifyExtensionTip";
 const HINT_KEY = "tanayos.verifyPanelHint";
@@ -61,6 +62,7 @@ function showInstallTipOnce() {
 
 /** One-shot listener for the extension's {type:"tanayos:verify:result"} reply. */
 function awaitVerifyResult(url: string) {
+  // `url` is the /launch page for the site (starts it if needed), never the raw localhost URL
   const done = () => {
     window.removeEventListener("message", onMessage);
     clearTimeout(timer);
@@ -102,12 +104,13 @@ function showPanelHintOnce(hint: string) {
 export function verifyOnStaging(url: string | null | undefined, projectId: string): "extension" | "tab" | null {
   if (!url) return null;
   if (isExtensionInstalled()) {
-    awaitVerifyResult(url);
-    // synchronous: the extension needs the click's user activation to open the side panel
+    awaitVerifyResult(launchHref(projectId, url));
+    // synchronous: the extension needs the click's user activation to open the side panel.
+    // With a projectId the extension opens TanayOS /launch for `url` (starts the site, waits, redirects).
     window.postMessage({ type: "tanayos:verify", url, projectId }, "*");
     return "extension";
   }
-  window.open(url, "_blank", "noopener,noreferrer");
+  window.open(launchHref(projectId, url), "_blank", "noopener,noreferrer");
   showInstallTipOnce();
   return "tab";
 }

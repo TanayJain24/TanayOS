@@ -341,7 +341,7 @@ export type EventType =
   | "chat.message"
   | "usage.claude" | "usage.warning"
   | "git.commit" | "git.branch.created"
-  | "server.started" | "server.stopped"
+  | "server.started" | "server.stopped" | "devserver.status"
   | "ship.updated";
 
 export interface TanayEvent {

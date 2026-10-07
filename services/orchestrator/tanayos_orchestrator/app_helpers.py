@@ -135,3 +135,29 @@ def review_match_project(orch: Orchestrator, url: str) -> ProjectConfig | None:
         return None
     return max(matches, key=lambda c: (orch.ship.state(c).report is not None if ship_enabled(c) else False,
                                        ship_enabled(c)))
+
+
+# ------------------------------------------------------------------ /launch target validation
+def resolve_launch(cfg: ProjectConfig, path: str | None, url: str | None) -> tuple[str, str | None]:
+    """What the web app's /launch page may open for this project — never an arbitrary external redirect.
+    -> ("local", "/path?query#hash" | None) for the project's dev server, or ("remote", url) for its staging /
+    review origins. ValueError for anything else."""
+    from .devserver import target_url
+
+    local = f"http://localhost:{cfg.development.port}" if cfg.development and cfg.development.port else None
+    if url:
+        o = normalize_origin(url)
+        if o is None or "://" not in url.strip():
+            raise ValueError(f"not an absolute http(s) URL: {url!r}")
+        parts = urlsplit(url.strip())
+        rest = (parts.path or "/") + (f"?{parts.query}" if parts.query else "") + (f"#{parts.fragment}" if parts.fragment else "")
+        if local and o == normalize_origin(local):
+            target_url(local, rest)  # validates
+            return "local", rest if rest != "/" else None
+        remote = {x for u in [cfg.staging_url, *cfg.review_origins] if (x := normalize_origin(u)) is not None}
+        if o in remote and o[1] != "localhost":
+            return "remote", url.strip()
+        raise ValueError(f"{url!r} is not {cfg.name}'s local or staging site")
+    if path:
+        target_url(local or "http://localhost", path)  # validates
+    return "local", path or None

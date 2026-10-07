@@ -1,4 +1,4 @@
-// In-file mock backend for visual checks: open sidepanel.html?mock=1 (also ?mock=offline | nomatch | noreport | done).
+// In-file mock backend for visual checks: open sidepanel.html?mock=1 (also ?mock=offline | nomatch | noreport | done | down).
 // Same interface as the real backend in sidepanel.js; nothing leaves the page.
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -20,50 +20,58 @@ function mockShip() {
     ],
     questions: [],
     report: {
-      summary:
-        "Fixed 5 of the 6 reported issues on staging: the Race the AI countdown, drill timer drift, the weighing card overflow, the login redirect loop and the speech recorder permissions prompt. The leaderboard sort needs a DB migration I didn't run.",
+      summary: "Fixed 6 of 7 issues. The leaderboard sort needs a DB migration.",
       fixed: [
         {
-          title: "Race the AI: countdown never starts",
-          detail: "The countdown effect depended on a ref that was null on first render. Moved the start into the onReady callback and added a cleanup so it can't double-fire.",
+          title: "Race the AI countdown starts again",
+          detail: "Moved the countdown start into onReady so a null ref on first render can't skip it.",
           files: ["app/race/RaceClient.tsx", "app/race/useCountdown.ts"],
-          how_to_verify: "Open /race, pick any topic, click Start. A 3-2-1 countdown should appear and the first prompt should load right after.",
+          how_to_verify: "Race the AI → pick a topic → Start → 3-2-1 then the first prompt",
           verdict: "fixed",
           checked: true,
           note: "",
         },
         {
-          title: "Drill timer drifts by ~1s per minute",
-          detail: "Replaced setInterval tick counting with a Date.now() delta so background-tab throttling can't skew it.",
+          title: "Drill timer keeps real time",
+          detail: "Timer uses a Date.now() delta instead of counting interval ticks.",
           files: ["components/drills/Timer.tsx"],
-          how_to_verify: "Start a 2:00 drill and compare with a phone stopwatch. It should end within half a second of 0:00, even if you switch tabs midway.",
+          how_to_verify: "Drills → start a 2:00 drill, switch tabs → ends on time vs. a stopwatch",
           verdict: "needs_work",
           checked: false,
           note: "Still ends ~1s late after switching tabs.",
         },
         {
-          title: "Weighing card text overflows on mobile",
-          detail: "Added min-w-0 + break-words to the flex child and clamped the title to 3 lines.",
+          title: "Weighing card fits on phones",
+          detail: "Added min-w-0 + break-words to the card text.",
           files: ["components/lessons/WeighingCard.tsx"],
-          how_to_verify: "In devtools, set the viewport to iPhone SE and open Lesson 3.2. The weighing card text should wrap with no horizontal scroll.",
+          how_to_verify: "Lesson 3.2 at iPhone SE width → card text wraps, no sideways scroll",
           verdict: "fixed",
           checked: true,
           note: "",
         },
         {
-          title: "Login redirect loop after session expiry",
-          detail: "Middleware now skips /login and /api/auth/* so the expired-session redirect can't redirect to itself.",
+          title: "No login loop after session expires",
+          detail: "Middleware skips /login and /api/auth/*.",
           files: ["middleware.ts", "lib/auth/session.ts"],
-          how_to_verify: "Log in, delete the session cookie in devtools, then reload any page. You should land on /login exactly once and be able to sign back in.",
+          how_to_verify: "Delete the session cookie, reload → lands on /login once, sign-in works",
           verdict: "unchecked",
           checked: false,
           note: "",
         },
         {
-          title: "Speech recorder asks for mic permission twice",
-          detail: "Reuse the MediaStream from the first getUserMedia call instead of requesting a new one on Record.",
+          title: "Mic permission asked only once",
+          detail: "Reuses the first MediaStream instead of requesting a new one on Record.",
           files: ["components/speech/Recorder.tsx"],
-          how_to_verify: "Open a speech drill in a fresh profile, click Record. Chrome should prompt for the mic once, and recording should start right after you allow it.",
+          how_to_verify: "Speech drill → Record → one mic prompt, recording starts",
+          verdict: "unchecked",
+          checked: false,
+          note: "",
+        },
+        {
+          title: "Past assignments open from the calendar",
+          detail: "Calendar events link to /assignments/[id] for past dates too.",
+          files: ["app/calendar/CalendarGrid.tsx"],
+          how_to_verify: "Calendar → click a past assignment → it opens the assignment",
           verdict: "unchecked",
           checked: false,
           note: "",
@@ -71,10 +79,10 @@ function mockShip() {
       ],
       not_fixed: [
         {
-          title: "Leaderboard sorts by name instead of score",
-          detail: "The score column is a string in practice_runs, so ORDER BY sorts lexically.",
+          title: "Leaderboard sorts by score",
+          detail: "practice_runs.score is a string, so ORDER BY sorts lexically.",
           files: ["supabase/migrations/"],
-          blocker: "Needs a migration to change practice_runs.score to integer. I wrote it (20261007_score_int.sql) but didn't run it against staging.",
+          blocker: "Needs migration 20261007_score_int.sql run on staging.",
         },
       ],
       notes: [
@@ -93,9 +101,11 @@ export function createMockBackend(variant) {
   if (variant === "done") for (const it of ship.report.fixed) Object.assign(it, { verdict: "fixed", checked: true, note: "" });
   if (variant === "noreport") Object.assign(ship, { stage: "agent_running", report: null, links: [] });
   let events = null;
+  let siteStartedAt = 0;
   return {
     mock: true,
     async activeTab() {
+      if (variant === "down") return { id: 1, windowId: 1, url: "http://localhost:3000/race" };
       return { id: 1, windowId: 1, url: variant === "nomatch" ? "https://news.ycombinator.com/" : "https://staging.pantheon.example.com/race" };
     },
     onTabChange() {},
@@ -105,6 +115,19 @@ export function createMockBackend(variant) {
       if (variant === "nomatch") return { offline: false, result: null };
       return { offline: false, result: { project_id: "pantheon", project_name: "Pantheon", ship: structuredClone(ship) } };
     },
+    // ?mock=down: the tab's local site isn't serving until "Start it" (then ~3s of compiling)
+    async siteStatus() {
+      await sleep(150);
+      if (variant !== "down") return { state: "ready" };
+      if (!siteStartedAt) return { state: "stopped", detail: "the dev server is not running" };
+      return Date.now() - siteStartedAt > 3000 ? { state: "ready" } : { state: "starting", detail: "compiling" };
+    },
+    async ensureSite() {
+      await sleep(200);
+      siteStartedAt = siteStartedAt || Date.now();
+      return { state: "starting", detail: "starting the dev server" };
+    },
+    async reloadTab() {},
     async project() {
       return { project: { id: "pantheon", name: "Pantheon", color: "#7c9cff" } };
     },

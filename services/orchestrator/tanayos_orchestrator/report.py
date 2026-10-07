@@ -21,7 +21,12 @@ Finish your final message with a fenced code block tagged ship-report containing
 {"summary": "...", "fixed": [{"title": "...", "detail": "...", "files": ["..."], "how_to_verify": "..."}], \
 "not_fixed": [{"title": "...", "detail": "...", "blocker": "..."}], "notes": ["..."], "questions": ["..."]}
 ```
-how_to_verify = concrete steps on the running site. List every bug you were asked about or found in either \
+Keep every item short — the user ticks them off in a narrow side panel:
+- title: ≤ 8 words, what the user would notice (no file names), e.g. "Past assignments open from the calendar".
+- how_to_verify: ONE imperative line, ≤ 15 words, starting with where to go, e.g. \
+"Calendar → click a past assignment → it opens the assignment".
+- detail: at most one sentence on what you changed. blocker: at most one sentence.
+List every bug you were asked about or found in either \
 fixed or not_fixed. questions = anything you need the user to answer or decide before you can continue \
 (e.g. "Which table do you mean: drills or practice_runs?"); use [] when there is nothing to ask."""
 
@@ -77,6 +82,20 @@ def _files(v: Any) -> list[str]:
     return []
 
 
+HOW_TO_VERIFY_MAX = 140
+
+
+def cap_line(text: str, n: int = HOW_TO_VERIFY_MAX) -> str:
+    """One line, at most n chars, cut at a word boundary with "…" (defensive: Claude is asked for ≤ 15 words)."""
+    t = " ".join((text or "").split())
+    if len(t) <= n:
+        return t
+    cut = t[: n - 1]
+    if " " in cut[n // 2:]:
+        cut = cut[: cut.rindex(" ")]
+    return cut.rstrip(" ,;:-→") + "…"
+
+
 def _item(v: Any) -> ReportItem | None:
     if isinstance(v, str):
         return ReportItem(title=_s(v, 300)) if v.strip() else None
@@ -88,7 +107,7 @@ def _item(v: Any) -> ReportItem | None:
         return None
     return ReportItem(
         title=title or detail[:120], detail=detail if title else "", files=_files(v.get("files")),
-        how_to_verify=_s(v.get("how_to_verify") or v.get("verify") or v.get("how_to_test")),
+        how_to_verify=cap_line(_s(v.get("how_to_verify") or v.get("verify") or v.get("how_to_test"))),
         blocker=_s(v.get("blocker") or v.get("reason") or v.get("why")),
     )
 
@@ -208,7 +227,8 @@ def send_back_prompt(cfg: ProjectConfig, items: list[ReportItem], note: str | No
     if note and note.strip():
         lines += [f"Overall note from the user: {note.strip()}", ""]
     lines.append(f"Fix them properly in {cfg.name}; same workspace rules as before (work in place, commit, do NOT "
-                 "push). End with a ship-report covering every item above.")
+                 "push). End with a ship-report covering every item above, kept short: title ≤ 8 words, "
+                 "how_to_verify one line ≤ 15 words starting with where to go, detail/blocker one sentence.")
     return "\n".join(lines)
 
 
@@ -263,4 +283,4 @@ def pushed_message(cfg: ProjectConfig, st: ShipState, branch: str | None) -> str
 
 __all__ = ["REPORT_INSTRUCTIONS", "NO_REPORT_NOTE", "workspace_note", "preexisting_note", "parse_porcelain",
            "parse_ship_report", "trailing_questions", "build_links", "ready_message", "pushed_message",
-           "send_back_prompt", "one_line"]
+           "send_back_prompt", "one_line", "cap_line"]

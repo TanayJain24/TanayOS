@@ -176,11 +176,18 @@ function verifyOpen(msg, sender, sendResponse) {
   } catch (e) {
     panelPromise = Promise.reject(e);
   }
-  // 2) Then open the staging/local page next to the TanayOS tab; the panel follows the active tab.
+  // 2) Then open the site next to the TanayOS tab; the panel follows the active tab. With a project id we open
+  //    TanayOS /launch (starts the dev server if it's down, waits until the page compiled, then redirects to `url`),
+  //    so the tab never lands on "connection refused". The tab is pinned to the project, so the panel stays bound
+  //    while it's on /launch and after the redirect.
+  const uiOrigin = UI_ORIGINS.has(sender.origin) ? sender.origin : "http://127.0.0.1:4100";
+  const openTarget = projectId
+    ? `${uiOrigin}/launch?project=${encodeURIComponent(projectId)}&url=${encodeURIComponent(url)}`
+    : url;
   (async () => {
     const [panel, tab] = await Promise.allSettled([
       panelPromise,
-      chrome.tabs.create({ url, windowId, index: sender.tab ? sender.tab.index + 1 : undefined, active: true }),
+      chrome.tabs.create({ url: openTarget, windowId, index: sender.tab ? sender.tab.index + 1 : undefined, active: true }),
     ]);
     const tabId = tab.status === "fulfilled" ? tab.value.id : null;
     if (tabId != null && projectId) await pinTab(tabId, projectId).catch(() => {});

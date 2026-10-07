@@ -271,3 +271,12 @@ def test_unprompted_messages_go_to_origin_conversation(fu):
     asyncio.run(orch.ship._chat("tanayos", "orphan summary"))
     newest = fu.get("/api/conversations").json()[0]["id"]
     assert fu.get("/api/chat/history", params={"conversation_id": newest}).json()[-1]["content"] == "orphan summary"
+
+
+def test_site_down_message_starts_dev_server_not_claude(tmp_path, monkeypatch):
+    """'pantheon localhost isnt working refresh it' -> TanayOS ensures the dev server; no Claude agent."""
+    import tanayos_orchestrator.chat as chat_mod
+    from tanayos_router.rules import is_site_action
+    assert is_site_action("pantheon localhost isnt working refresh it")
+    assert not is_site_action("pantheon login page has an error on localhost")
+    assert chat_mod.is_site_action is is_site_action

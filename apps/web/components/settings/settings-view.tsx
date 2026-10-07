@@ -1,6 +1,9 @@
 "use client";
 
+import { useEffect } from "react";
 import { API_URL, WS_URL } from "@/lib/config";
+import { loadDevServer } from "@/lib/actions";
+import { DevServerControl } from "@/components/projects/dev-server-control";
 import { useExtensionDetected } from "@/lib/extension";
 import { useStore } from "@/lib/store";
 import { Page, PageHeader, Section } from "@/components/common/page";
@@ -36,6 +39,8 @@ export function SettingsView() {
           </dl>
         </Section>
 
+        <DevServersSection />
+
         <div id="extension" className="scroll-mt-6">
           <ExtensionSection />
         </div>
@@ -62,6 +67,39 @@ export function SettingsView() {
         </Section>
       </div>
     </Page>
+  );
+}
+
+/** Every project with a `development:` server: status (managed/external, uptime, crashed + log) and controls. */
+function DevServersSection() {
+  const mode = useStore((s) => s.mode);
+  const projects = useStore((s) => s.projects);
+  const devServers = useStore((s) => s.devServers);
+  const ids = projects.map((p) => p.id).join(",");
+  useEffect(() => {
+    if (mode !== "live") return;
+    for (const id of ids.split(",").filter(Boolean)) void loadDevServer(id);
+  }, [mode, ids]);
+  const rows = projects.filter((p) => devServers[p.id]?.url);
+  return (
+    <Section title="Dev servers">
+      {rows.length ? (
+        <div className="space-y-2">
+          {rows.map((p) => (
+            <div key={p.id}>
+              <div className="mb-1 text-[12px] text-white/60">{p.name}</div>
+              <DevServerControl projectId={p.id} />
+            </div>
+          ))}
+          <p className="pt-1 text-[11.5px] text-white/35">
+            Servers TanayOS starts keep running when the orchestrator restarts. &ldquo;Open&rdquo; starts a stopped server and waits until the page
+            has compiled.
+          </p>
+        </div>
+      ) : (
+        <p className="text-sm text-white/45">No project has a <span className="font-mono text-[12px]">development: {"{command, port}"}</span> configured.</p>
+      )}
+    </Section>
   );
 }
 

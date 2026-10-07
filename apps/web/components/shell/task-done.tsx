@@ -80,7 +80,7 @@ function TaskDoneActions({
         <button
           type="button"
           onClick={() => {
-            openUrl(url); // synchronous in the click handler, so popup blockers allow it
+            openUrl(url, projectId); // via /launch, synchronous in the click handler, so popup blockers allow it
             ack();
           }}
           className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#4ade80] px-2.5 text-[12px] font-medium text-black transition-colors hover:bg-[#4ade80]/85"
@@ -147,8 +147,13 @@ function TaskDoneToast({ projectId }: { projectId: string }) {
  * Keeps one persistent toast per project with a pending notice (on load too), and
  * removes it once the notice is acknowledged anywhere (toast, top bar, project page, server).
  */
+const NONE: string[] = [];
+
 export function TaskDoneNotifier() {
-  const ids = useTaskDoneIds();
+  const all = useTaskDoneIds();
+  // the /launch "Starting…" screen stays clean (a full page load, so checking once is enough)
+  const onLaunch = typeof window !== "undefined" && window.location.pathname.startsWith("/launch");
+  const ids = onLaunch ? NONE : all;
   const shown = useRef(new Set<string>());
   useEffect(() => {
     for (const id of ids) {

@@ -72,7 +72,8 @@ def test_send_back_prompt_and_pushed_hint():
     assert "1. Countdown" in p and "What you said you did: timer reset (files: a.py, b.py)" in p
     assert "How to verify: click Start" in p and "User's note: still stuck at 3" in p and "2. Board" in p
     assert "Overall note from the user: both on Safari too" in p
-    assert "Fix them properly" in p and "do NOT push" in p and p.rstrip().endswith("every item above.")
+    assert "Fix them properly" in p and "do NOT push" in p and "every item above, kept short" in p
+    assert "how_to_verify one line ≤ 15 words" in p
     st = ShipState(project_id="pantheon", links=[{"label": "Staging", "url": "https://s.example.com"}],
                    report=ShipReport(fixed=[ReportItem(title="Countdown")]))
     assert "TanayOS side panel" in pushed_message(cfg, st, "staging")

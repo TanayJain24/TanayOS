@@ -3,6 +3,7 @@
 import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { openSite, projectForUrl } from "@/lib/launch";
 
 // Dark, compact markdown for assistant replies. Raw HTML is not rendered (react-markdown default).
 const components: Components = {
@@ -10,7 +11,18 @@ const components: Components = {
   strong: ({ children }) => <strong className="font-medium text-white">{children}</strong>,
   em: ({ children }) => <em className="text-white/85">{children}</em>,
   a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noreferrer" className="text-[#a5b8ff] underline decoration-white/20 underline-offset-2 hover:decoration-[#a5b8ff]">
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      onClick={(e) => {
+        // a link to a project's site goes through /launch (starts the dev server if it's down, waits for it)
+        const pid = href ? projectForUrl(href) : null;
+        if (!pid || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+        e.preventDefault();
+        openSite(href, pid);
+      }}
+      className="text-[#a5b8ff] underline decoration-white/20 underline-offset-2 hover:decoration-[#a5b8ff]">
       {children}
     </a>
   ),

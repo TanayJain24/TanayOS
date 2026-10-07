@@ -548,7 +548,7 @@ function NodeCard({ item, onDone, onNavigate }: { item: RailItem; onDone: () => 
             color="#4ade80"
             title={url}
             onClick={() => {
-              openUrl(url); // synchronous in the click handler: never opened automatically
+              openUrl(url, p.id); // via /launch, synchronous in the click handler: never opened automatically
               if (done) void dismissAttention(p.id, attention, "task_done");
               onDone();
             }}

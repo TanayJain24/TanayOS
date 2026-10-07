@@ -6,6 +6,7 @@ import type {
   ChatRequest,
   ClaudeUsageSnapshot,
   Conversation,
+  DevServerProbe,
   DevServerStatus,
   ModelInfo,
   Project,
@@ -119,6 +120,18 @@ export const api = {
   devServerStart: (id: string) =>
     request<DevServerStatus>(`/projects/${pid(id)}/dev-server/start`, { method: "POST", body: json({ open: false }), timeoutMs: 150000 }),
   devServerStop: (id: string) => request<DevServerStatus>(`/projects/${pid(id)}/dev-server/stop`, { method: "POST", timeoutMs: 20000 }),
+  devServerRestart: (id: string) =>
+    request<DevServerStatus>(`/projects/${pid(id)}/dev-server/restart`, { method: "POST", timeoutMs: 30000 }),
+  /** Start the site if it's down; returns at once ({state: ready|starting|failed}). 400 for a foreign URL. */
+  devServerEnsure: (id: string, target: { path?: string | null; url?: string | null }) =>
+    request<DevServerProbe>(`/projects/${pid(id)}/dev-server/ensure`, { method: "POST", body: json(target), timeoutMs: 20000 }),
+  devServerProbe: (id: string, target: { path?: string | null; url?: string | null }) => {
+    const q = new URLSearchParams();
+    if (target.path) q.set("path", target.path);
+    if (target.url) q.set("url", target.url);
+    const qs = q.toString();
+    return request<DevServerProbe>(`/projects/${pid(id)}/dev-server/status${qs ? `?${qs}` : ""}`, { timeoutMs: 10000 });
+  },
 
   tasks: () => request<Task[]>("/tasks"),
 

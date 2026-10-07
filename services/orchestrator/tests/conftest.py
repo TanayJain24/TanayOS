@@ -47,3 +47,23 @@ def client(env):
 
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def _kill_test_dev_servers(tmp_path: Path):
+    """Dev servers now outlive the orchestrator (by design), so kill whatever a test's managers recorded."""
+    yield
+    import json
+    import os
+    import signal
+
+    for state in tmp_path.rglob("devservers/state.json"):
+        try:
+            entries = json.loads(state.read_text())
+        except (OSError, ValueError):
+            continue
+        for e in entries.values():
+            try:
+                os.killpg(int(e["pid"]), signal.SIGKILL)
+            except (KeyError, ValueError, ProcessLookupError, PermissionError):
+                pass

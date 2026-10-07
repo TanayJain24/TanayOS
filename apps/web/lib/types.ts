@@ -178,6 +178,28 @@ export interface DevServerStatus {
   managed: boolean; // true only if TanayOS started it (only then can it stop it)
   listening?: boolean;
   log?: string | null;
+  /** running = listening; starting = TanayOS process up, port not yet open; crashed = the managed process died. */
+  state?: "running" | "starting" | "stopped" | "crashed";
+  started_at?: number | null; // unix seconds (managed only)
+  uptime_s?: number | null;
+  command?: string | null;
+  log_tail?: string | null;
+  crashed?: { at: number; exit_code: number | null; detail: string } | null;
+}
+
+/** POST /dev-server/ensure + GET /dev-server/status (and the `devserver.status` event's data). */
+export interface DevServerProbe {
+  project_id: string;
+  state: "ready" | "starting" | "failed" | "stopped";
+  url: string | null;
+  path?: string | null;
+  detail?: string;
+  elapsed_s?: number;
+  managed?: boolean;
+  pid?: number | null;
+  log_tail?: string | null;
+  /** true for a staging/review origin: nothing to start, just go there */
+  remote?: boolean;
 }
 
 export interface ProjectConfig {
@@ -363,7 +385,7 @@ export type EventType =
   | "chat.message"
   | "usage.claude" | "usage.warning"
   | "git.commit" | "git.branch.created"
-  | "server.started" | "server.stopped"
+  | "server.started" | "server.stopped" | "devserver.status"
   | "ship.updated";
 
 export interface TanayEvent {

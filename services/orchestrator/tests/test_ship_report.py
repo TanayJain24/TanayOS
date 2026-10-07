@@ -46,6 +46,20 @@ def test_parse_tolerant_shapes():
     assert len(r.fixed) == 1
 
 
+def test_how_to_verify_is_capped_at_a_word_boundary():
+    from tanayos_orchestrator.report import cap_line
+
+    long = "Open the calendar page, " + "then click every single past assignment one after another " * 5
+    r = parse_ship_report("```ship-report\n" + json.dumps({"fixed": [{"title": "t", "detail": long,
+                                                                        "how_to_verify": long}]}) + "\n```")
+    hv = r.fixed[0].how_to_verify
+    assert len(hv) <= 140 and hv.endswith("…") and hv.startswith("Open the calendar page")
+    assert not hv[:-1].endswith(" ") and long.startswith(hv[:-1].rstrip(","))
+    assert r.fixed[0].detail == long.strip()  # detail is kept as is
+    assert cap_line("Calendar → click a past assignment") == "Calendar → click a past assignment"
+    assert cap_line("a\nb") == "a b"
+
+
 def test_parse_invalid_and_missing():
     r = parse_ship_report("I fixed stuff.\n```ship-report\n{not json at all\n```")
     assert r.notes == [NO_REPORT_NOTE] and r.summary == "I fixed stuff." and not r.fixed
@@ -117,7 +131,7 @@ def test_report_links_checklist_and_chat(ship_env, monkeypatch):
         assert "already had uncommitted changes by the user before you started: [`wip.txt`]" in prompt
         assert "Do not revert them" in prompt
         assert "TodoWrite" in prompt and "subagents" in prompt and "ship-report" in prompt
-        assert "how_to_verify = concrete steps on the running site" in prompt
+        assert "how_to_verify: ONE imperative line" in prompt and "title: ≤ 8 words" in prompt
 
         # report parsed + commits from git; summary shown without the block
         rep = st["report"]

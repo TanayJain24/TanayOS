@@ -23,6 +23,7 @@ import { MOCK_DIFF, mockId, mockReply } from "./mock";
 import { chatTitle, isAgentActive, useStore } from "./store";
 import { attentionKey } from "./attention";
 import { verdictOf } from "./progress";
+import { openSite } from "./launch";
 import type { Agent, AttentionKind, ChatAttachment, ChatMessage, ProjectAttention, ReviewVerdict, SendBackResult, ShipState } from "./types";
 
 const get = () => useStore.getState();
@@ -409,25 +410,38 @@ export async function loadDevServer(id: string): Promise<void> {
 }
 
 export async function setDevServerRunning(id: string, running: boolean): Promise<void> {
+  return devServerAction(id, running ? "start" : "stop");
+}
+
+/** Start / Stop / Restart from the project page or Settings. Start + Restart also warm the site up server-side. */
+export async function devServerAction(id: string, action: "start" | "stop" | "restart"): Promise<void> {
   if (isLive()) {
-    const res = running ? await api.devServerStart(id) : await api.devServerStop(id);
-    // start/stop responses may omit `managed`; only a TanayOS-started server is managed
-    get().setDevServer(id, { ...res, managed: res.managed ?? running });
+    const res =
+      action === "start" ? await api.devServerStart(id) : action === "stop" ? await api.devServerStop(id) : await api.devServerRestart(id);
+    // start/stop responses may omit `managed` on older servers; only a TanayOS-started server is managed
+    get().setDevServer(id, { ...res, managed: res.managed ?? action !== "stop" });
     return;
   }
+  const running = action !== "stop";
   await new Promise((r) => setTimeout(r, running ? 900 : 300));
-  get().setDevServer(id, running ? { running: true, url: "http://localhost:3000", pid: 51234, managed: true } : { running: false, url: null, pid: null, managed: false });
+  const now = Date.now() / 1000;
+  get().setDevServer(
+    id,
+    running
+      ? { running: true, url: "http://localhost:3000", pid: 51234, managed: true, state: "running", started_at: now, uptime_s: 0 }
+      : { running: false, url: "http://localhost:3000", pid: null, managed: false, state: "stopped" },
+  );
 }
 
 /* ------------------------------ "Task done" ------------------------------ */
 
 /**
- * Open a URL in a new tab. Call this synchronously from a click handler only —
- * TanayOS never opens windows on its own (and popup blockers would stop it anyway).
+ * Open a project's site in a new tab via /launch (starts the dev server if it's down, waits until it serves).
+ * Call this synchronously from a click handler only — TanayOS never opens windows on its own (and popup
+ * blockers would stop it anyway).
  */
-export function openUrl(url: string | null | undefined): void {
-  if (!url) return;
-  window.open(url, "_blank", "noopener,noreferrer");
+export function openUrl(url: string | null | undefined, projectId?: string | null): void {
+  openSite(url, projectId);
 }
 
 /** Clear a project's "Task done" notice (optimistic; the server's answer wins). */

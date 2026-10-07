@@ -516,12 +516,21 @@ class ClaudeAgentManager:
         a = rec.agent
         wait_task = asyncio.create_task(run.proc.wait())
         exited_at: float | None = None
+        result_at: float | None = None
+        reaped_after_result = False
         try:
             while True:
                 try:
                     data = await asyncio.wait_for(run.queue.get(), timeout=0.5)
                 except asyncio.TimeoutError:
                     await self._flush_progress(rec, run)
+                    if run.renderer.result and not wait_task.done() and not run.stopping:
+                        # Claude printed its final result but the process lingers (e.g. it left
+                        # `npm run dev` running as a background task). The work is done: end it.
+                        result_at = result_at or time.monotonic()
+                        if time.monotonic() - result_at > self.settings.result_grace_s and not reaped_after_result:
+                            reaped_after_result = True
+                            self._signal(run, signal.SIGTERM)
                     if wait_task.done():
                         exited_at = exited_at or time.monotonic()
                         if time.monotonic() - exited_at > 2.0:  # a grandchild holds the PTY open
@@ -533,6 +542,8 @@ class ClaudeAgentManager:
                 await self._flush_progress(rec, run)
             await self._handle_text(rec, run, run.decoder.decode(b"", final=True), final=True)
             rc = await wait_task
+            if reaped_after_result and not (run.renderer.result or {}).get("is_error"):
+                rc = 0  # finished normally; we only cleaned up what it left running
             if run.tracker.finish("completed" if rc == 0 and not run.stopping else "failed") != NONE:
                 run.progress_dirty = True
             await self._flush_progress(rec, run, force=True)

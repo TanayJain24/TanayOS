@@ -223,6 +223,22 @@ _COMMAND = _c(
     r"^open\s+(up\s+)?(the\s+)?\S+",
 )
 
+# "pantheon localhost isn't working, refresh it" / "start the site" / "restart the dev server":
+# a dev-server action TanayOS does itself, not a coding task for Claude.
+_SITE = r"(localhost|local\s*host|site|website|web\s*app|dev\s*server|devserver|server)"
+_SITE_ACTION = _c(
+    rf"\b{_SITE}\b.*\b(is\s*n'?t|isnt|not|won'?t|doesn'?t|stopped|down|dead|broken|expired|timed?\s*out)\b.*\b(work|working|load|loading|up|running|respond|responding|open|opening)?",
+    rf"\b(refresh|reload|restart|start|boot|bring\s+up|spin\s+up|relaunch|kick)\b.*\b{_SITE}\b",
+    rf"\b{_SITE}\b.*\b(refresh|reload|restart|start|bring\s+(it\s+)?up)\b",
+)
+_CODE_WORDS = _c(r"\b(agent|page|screen|bug|error|crash|exception|feature|component|function|api|endpoint|layout|button|style|css|test|migration|schema)\b")
+
+
+def is_site_action(text: str) -> bool:
+    """Dev-server action (start/restart/'it's down') with no sign of an actual code change."""
+    return _any(_SITE_ACTION, text) and not _any(_CODE_WORDS, text)
+
+
 _FILE_ORG = _c(
     r"\b(organi[sz]e|sort|declutter|tidy|clean\s*up|clean|arrange|dedupe|deduplicate)\b.*\b(files?|folders?|downloads|desktop|documents|screenshots|photos|directory|directories)\b",
     r"\b(downloads|desktop|documents)\s+(folder\s+)?(is\s+)?(a\s+)?mess\b",
@@ -339,6 +355,11 @@ def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool 
         if imperative_coding and project is not None:
             return dec("coding_task", 0.85, f"coding request with screenshot for {project.name}")
         return dec("image_question", 0.95, "image attached")
+
+    # dev-server actions on a project ("pantheon localhost isn't working, refresh it") are handled by
+    # TanayOS directly (ensure/restart the dev server), never by a Claude session.
+    if project is not None and is_site_action(low):
+        return dec("command", 0.9, f"start/refresh {project.name}'s local site")
 
     # UI / code change on a project ("on tanayos ... put the bottom bar on the left") is a coding task,
     # even when it doesn't start with a verb.

@@ -244,11 +244,19 @@ function handleEvent(e: TanayEvent) {
       if (next.stage === "ready_to_push" && get().mode === "live") void refreshDevServer(shipId);
     }
   }
+  if (e.project_id && get().mode === "live" && ["server.started", "server.stopped", "devserver.status"].includes(e.type)) {
+    // a dev server started / stopped / became ready: refresh its status (debounced per project)
+    const pid = e.project_id;
+    clearTimeout(devRefresh.get(pid));
+    devRefresh.set(pid, setTimeout(() => void refreshDevServer(pid), 300));
+  }
   if (get().mode === "mock" && (e.type === "agent.completed" || e.type === "agent.failed")) mockShipAgentDone(e);
   if (get().mode === "live") stale.forEach(scheduleRefresh);
 }
 
-async function refreshDevServer(projectId: string) {
+const devRefresh = new Map<string, ReturnType<typeof setTimeout>>();
+
+export async function refreshDevServer(projectId: string) {
   try {
     get().setDevServer(projectId, await api.devServer(projectId));
   } catch {
@@ -295,8 +303,8 @@ function goMock() {
     ships: mockShipStates(now),
     shipConfigs: mockShipConfigs(),
     devServers: {
-      pantheon: { running: false, url: null, pid: null, managed: false },
-      "racing-ai": { running: false, url: null, pid: null, managed: false },
+      pantheon: { running: true, url: "http://localhost:3000", pid: 51234, managed: true, state: "running", started_at: now / 1000 - 2 * 3600 },
+      "racing-ai": { running: false, url: "http://localhost:8000", pid: null, managed: false, state: "stopped" },
     },
   });
   scripts.clear();

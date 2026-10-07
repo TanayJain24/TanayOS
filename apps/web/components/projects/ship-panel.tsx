@@ -18,12 +18,12 @@ import {
   TriangleAlert,
   Upload,
 } from "lucide-react";
-import { ackShip, loadDevServer, loadShip, openUrl, promoteShip, pushShip, rerunShipChecks, setDevServerRunning } from "@/lib/actions";
+import { ackShip, loadDevServer, loadShip, openUrl, promoteShip, pushShip, rerunShipChecks } from "@/lib/actions";
 import { duration } from "@/lib/format";
 import { notifyError } from "@/lib/notify";
 import { SHIP_STAGE, effectiveShipConfig, hasShipWorkflow, hostOf } from "@/lib/ship";
 import { useStore } from "@/lib/store";
-import type { DevServerStatus, Project, ShipConfig, ShipStage, ShipState, ShipStep } from "@/lib/types";
+import type { Project, ShipConfig, ShipStage, ShipState, ShipStep } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Dot } from "@/components/common/status";
 import { TaskDoneBadge } from "@/components/shell/task-done";
 import { reportCounts } from "@/lib/progress";
+import { DevServerControl } from "./dev-server-control";
 import { PreexistingCallout, ReportCompactLine, ReportReview, VerifyChecklist, VerifyDialog, VerifyStagingButton, shipLinks } from "./ship-report";
 
 const POST_PUSH: ShipStage[] = ["pushed", "promoting", "promoted"];
@@ -100,7 +101,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
   const showVerifyStaging = !!report?.fixed.length && !stageBusy && (compact || !postPush);
   // Opening is always the user's click (window.open inside the handler); it also acknowledges "Task done".
   const openLocal = () => {
-    openUrl(ship.local_url);
+    openUrl(ship.local_url, projectId);
     void ackShip(projectId);
   };
 
@@ -264,13 +265,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           <div className="mt-1.5">{showPush && <CommitsLine ship={ship} branch={branch} />}</div>
         </div>
         {showDev && (
-          <DevServer
-            status={dev}
-            busy={busy === "dev"}
-            onToggle={(running) =>
-              void run("dev", () => setDevServerRunning(projectId, running), `Couldn't ${running ? "start" : "stop"} the dev server`)
-            }
-          />
+          <DevServerControl projectId={projectId} />
         )}
       </div>
 
@@ -435,49 +430,6 @@ function Pipeline({ steps }: { steps: ShipStep[] }) {
         );
       })}
     </ol>
-  );
-}
-
-function DevServer({
-  status,
-  busy,
-  onToggle,
-}: {
-  status: DevServerStatus | undefined;
-  busy: boolean;
-  onToggle: (running: boolean) => void;
-}) {
-  const running = !!status?.running;
-  return (
-    <div className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-black/20 py-1 pr-1 pl-2.5">
-      <Dot color={running ? "#4ade80" : "#52525b"} className="size-1.5 [&>span]:size-1.5" />
-      <span className="font-mono text-[11px] text-white/55">
-        dev server{" "}
-        {running ? (
-          <span className="text-white/75">
-            {hostOf(status?.url)}
-            {status?.pid ? <span className="text-white/30"> · pid {status.pid}</span> : null}
-          </span>
-        ) : (
-          <span className="text-white/35">stopped</span>
-        )}
-      </span>
-      {running && status?.url && (
-        <Button size="xs" variant="ghost" className="text-[#86efac]" onClick={() => openUrl(status.url)} title={status.url}>
-          <ExternalLink /> Open
-        </Button>
-      )}
-      <Button
-        size="xs"
-        variant="ghost"
-        disabled={busy || (running && status?.managed === false)}
-        title={running && status?.managed === false ? "Started outside TanayOS — stop it where it runs" : undefined}
-        onClick={() => onToggle(!running)}
-      >
-        {busy ? <Loader2 className="animate-spin" /> : null}
-        {running ? "Stop" : "Start"}
-      </Button>
-    </div>
   );
 }
 

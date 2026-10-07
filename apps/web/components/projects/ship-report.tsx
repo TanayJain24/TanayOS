@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { sendBackToClaude, setReportVerdict } from "@/lib/actions";
 import { verifyOnStaging } from "@/lib/extension";
+import { launchHref } from "@/lib/launch";
 import { hostOf, verifyTarget } from "@/lib/ship";
 import { notifyError } from "@/lib/notify";
 import { reportCounts, verdictOf } from "@/lib/progress";
@@ -281,14 +282,14 @@ export function ReportReview({ report, compact = false }: { report: ShipReport; 
 
 /* ------------------------------ verify (post-push) ------------------------------ */
 
-export function LinkButtons({ links, size = "lg" }: { links: ShipLink[]; size?: "lg" | "sm" }) {
+export function LinkButtons({ links, size = "lg", projectId }: { links: ShipLink[]; size?: "lg" | "sm"; projectId?: string }) {
   if (!links.length) return null;
   return (
     <div className={cn("grid gap-2", size === "lg" && links.length > 1 && "sm:grid-cols-2")}>
       {links.map((l, i) => (
         <a
           key={l.url}
-          href={l.url}
+          href={projectId ? launchHref(projectId, l.url) : l.url}
           target="_blank"
           rel="noreferrer"
           className={cn(
@@ -361,10 +362,11 @@ function VerdictToggle({
     <button
       type="button"
       aria-pressed={active}
+      aria-label={label}
       title={active ? `${label} — click again to clear` : label}
       onClick={onClick}
       className={cn(
-        "inline-flex h-6 items-center gap-1 rounded-md border px-2 font-mono text-[10.5px] whitespace-nowrap transition-colors",
+        "inline-flex h-6 min-w-7 items-center justify-center gap-1 rounded-md border px-1.5 font-mono text-[10.5px] whitespace-nowrap transition-colors",
         active ? "font-medium text-black" : "border-white/10 text-white/55 hover:border-white/25 hover:text-white/85",
       )}
       style={active ? { background: color, borderColor: color, boxShadow: `0 0 10px -3px ${color}` } : undefined}
@@ -389,11 +391,13 @@ function NoteField({ initial, onSave }: { initial: string; onSave: (note: string
       }}
       placeholder="What's still wrong? (sent to Claude)"
       aria-label="Note for Claude"
-      className="mt-2 h-7 w-full rounded-md border border-[#f59e0b]/30 bg-black/30 px-2 text-[12px] text-white/85 outline-none placeholder:text-white/30 focus:border-[#f59e0b]/60"
+      className="mt-1.5 h-7 w-full rounded-md border border-[#f59e0b]/30 bg-black/30 px-2 text-[12px] text-white/85 outline-none placeholder:text-white/30 focus:border-[#f59e0b]/60"
     />
   );
 }
 
+/** One checklist item, dense: bold one-line title + one muted how-to-verify line (2-line clamp, click to expand)
+ * + ✓/✗. What Claude changed (detail + files) sits behind a collapsed "details" toggle; ✗ adds a note field. */
 function VerifyRow({
   item,
   onVerdict,
@@ -401,46 +405,78 @@ function VerifyRow({
   item: ReportItem;
   onVerdict: (verdict: ReviewVerdict, note?: string) => void;
 }) {
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [details, setDetails] = useState(false);
   const v = verdictOf(item);
   const done = v === "fixed";
   const bad = v === "needs_work";
+  const hasDetails = !!(item.detail || item.files.length);
   return (
     <li
       className={cn(
-        "rounded-lg border px-3 py-2.5 transition-colors",
+        "rounded-md border px-2.5 py-1.5 transition-colors",
         done ? "border-transparent bg-white/[0.015]" : bad ? "" : "border-white/[0.06] bg-white/[0.025] hover:border-white/[0.12]",
       )}
       style={bad ? { borderColor: `${NEEDS_WORK}40`, background: `${NEEDS_WORK}0a` } : undefined}
     >
-      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+      <div className="flex items-start gap-2">
         <span
-          className={cn("mt-px flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border", v === "unchecked" ? "border-white/25" : "border-transparent")}
+          className={cn("mt-[3px] flex size-[15px] shrink-0 items-center justify-center rounded-[4px] border", v === "unchecked" ? "border-white/25" : "border-transparent")}
           style={done ? { background: GREEN } : bad ? { background: NEEDS_WORK } : undefined}
           aria-hidden
         >
-          {done && <Check className="size-3 text-black" strokeWidth={3} />}
-          {bad && <X className="size-3 text-black" strokeWidth={3} />}
+          {done && <Check className="size-2.5 text-black" strokeWidth={3} />}
+          {bad && <X className="size-2.5 text-black" strokeWidth={3} />}
         </span>
-        <span className="min-w-0 flex-1 basis-40">
-          <span className={cn("block text-[13px] leading-snug", done ? "text-white/40 line-through decoration-white/20" : "text-white/90")}>{item.title}</span>
-          {!done && item.how_to_verify && <span className="mt-1 block text-[12px] leading-relaxed text-white/50">{item.how_to_verify}</span>}
-          {!done && item.files.length > 0 && (
-            <span className="mt-1.5 block">
-              <Files files={item.files} />
+        <span className="min-w-0 flex-1">
+          <span
+            title={item.title}
+            className={cn("block truncate text-[12.5px] leading-snug font-medium", done ? "text-white/40 line-through decoration-white/20" : "text-white/90")}
+          >
+            {item.title}
+          </span>
+          {item.how_to_verify && (
+            <button
+              type="button"
+              onClick={() => setVerifyOpen((o) => !o)}
+              title={verifyOpen ? undefined : item.how_to_verify}
+              className={cn(
+                "block w-full text-left text-[11.5px] leading-snug text-white/45 hover:text-white/65",
+                !verifyOpen && "line-clamp-2",
+                done && "text-white/30",
+              )}
+            >
+              {item.how_to_verify}
+            </button>
+          )}
+          {hasDetails && (
+            <button
+              type="button"
+              onClick={() => setDetails((d) => !d)}
+              aria-expanded={details}
+              className="mt-0.5 inline-flex items-center gap-0.5 font-mono text-[10px] text-white/30 hover:text-white/60"
+            >
+              <ChevronRight className={cn("size-2.5 transition-transform", details && "rotate-90")} /> details
+            </button>
+          )}
+          {details && (
+            <span className="mt-1 block space-y-1">
+              {item.detail && <span className="block text-[11.5px] leading-snug text-white/55">{item.detail}</span>}
+              {item.files.length > 0 && <Files files={item.files} />}
             </span>
           )}
         </span>
-        <span className="ml-auto flex shrink-0 items-center gap-1">
+        <span className="flex shrink-0 items-center gap-1">
           <VerdictToggle active={done} color={GREEN} label="Fixed" onClick={() => onVerdict(done ? "unchecked" : "fixed")}>
-            <Check className="size-3" strokeWidth={2.5} /> Fixed
+            <Check className="size-3" strokeWidth={2.5} />
           </VerdictToggle>
           <VerdictToggle active={bad} color={NEEDS_WORK} label="Needs work" onClick={() => onVerdict(bad ? "unchecked" : "needs_work")}>
-            <X className="size-3" strokeWidth={2.5} /> Needs work
+            <X className="size-3" strokeWidth={2.5} />
           </VerdictToggle>
         </span>
       </div>
       {bad && (
-        <div className="pl-[30px]">
+        <div className="pl-[23px]">
           <NoteField initial={item.note ?? ""} onSave={(note) => onVerdict("needs_work", note)} />
         </div>
       )}
@@ -524,7 +560,7 @@ export function VerifyChecklist({ projectId, ship, project, showLinks = true }: 
               <span className="text-[11.5px] text-white/40">Opens the site — tick each fix off right there in the side panel.</span>
             </div>
           )}
-          <LinkButtons links={links} />
+          <LinkButtons links={links} projectId={projectId} />
         </div>
       )}
 
@@ -547,7 +583,7 @@ export function VerifyChecklist({ projectId, ship, project, showLinks = true }: 
             <div className="h-full transition-[width] duration-500" style={{ width: `${pctOk}%`, background: all ? GREEN : "#a78bfa" }} />
             <div className="h-full transition-[width] duration-500" style={{ width: `${pctBad}%`, background: NEEDS_WORK }} />
           </div>
-          <ul className="space-y-1.5">
+          <ul className="space-y-1">
             {report.fixed.map((it, i) =>
               hideDone && verdictOf(it) === "fixed" ? null : (
                 <VerifyRow key={i} item={it} onVerdict={(verdict, note) => void setVerdict(i, verdict, note)} />

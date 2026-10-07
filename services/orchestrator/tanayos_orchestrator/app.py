@@ -28,7 +28,7 @@ from tanayos_core.models import (
 )
 
 from . import fallbacks
-from .app_helpers import merged_models, review_match_project, usage_summary
+from .app_helpers import merged_models, resolve_launch, review_match_project, usage_summary
 from .chat import ChatService
 from .settings import load_settings
 from .ship import ShipError, ship_enabled
@@ -457,6 +457,8 @@ async def review_match(request: Request, url: str = Query(..., min_length=1)) ->
 
 @app.get("/api/projects/{project_id}/dev-server")
 async def dev_server_status(project_id: str, request: Request) -> dict[str, Any]:
+    """Process status: {running, url, pid, managed, listening, state: running|starting|stopped|crashed, started_at,
+    uptime_s, log, log_tail?, crashed?}."""
     orch = O(request)
     return await asyncio.to_thread(orch.devservers.status, _cfg_or_404(orch, project_id))
 
@@ -473,6 +475,9 @@ async def dev_server_start(project_id: str, request: Request, body: DevServerSta
         info = await orch.devservers.start(cfg)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(409, str(exc))
+    await orch.devservers.ensure(cfg)  # background readiness probe (+ warm-up)
 
     if body is not None and body.open:
         async def open_when_ready() -> None:
@@ -488,6 +493,62 @@ async def dev_server_start(project_id: str, request: Request, body: DevServerSta
 async def dev_server_stop(project_id: str, request: Request) -> dict[str, Any]:
     orch = O(request)
     return await orch.devservers.stop(_cfg_or_404(orch, project_id))
+
+
+@app.post("/api/projects/{project_id}/dev-server/restart")
+async def dev_server_restart(project_id: str, request: Request) -> dict[str, Any]:
+    """Stop (TanayOS-managed only) + start + readiness probe. 409 for a server started outside TanayOS."""
+    orch = O(request)
+    cfg = _cfg_or_404(orch, project_id)
+    try:
+        await orch.devservers.restart(cfg)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(409, str(exc))
+    return await asyncio.to_thread(orch.devservers.status, cfg)
+
+
+class DevServerEnsureBody(BaseModel):
+    path: str | None = None  # "/calendar?x=1" — kept when opening the site
+    url: str | None = None  # a full URL; must be the project's local or staging/review origin
+
+
+def _launch_view(orch: Orchestrator, cfg: ProjectConfig, path: str | None, url: str | None) -> tuple[str, str | None]:
+    """-> ("local", path) or ("remote", url). Raises 400 for anything that isn't this project's own site."""
+    try:
+        kind, value = resolve_launch(cfg, path, url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return kind, value
+
+
+async def _ensure_or_status(request: Request, project_id: str, path: str | None, url: str | None,
+                            start: bool) -> dict[str, Any]:
+    orch = O(request)
+    cfg = _cfg_or_404(orch, project_id)
+    kind, value = _launch_view(orch, cfg, path, url)
+    if kind == "remote":  # staging etc.: nothing to start locally
+        return {"project_id": cfg.id, "state": "ready", "url": value, "path": None, "remote": True,
+                "detail": "remote site"}
+    try:
+        return await (orch.devservers.ensure(cfg, value) if start else orch.devservers.probe_status(cfg, value))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/projects/{project_id}/dev-server/ensure")
+async def dev_server_ensure(project_id: str, request: Request, body: DevServerEnsureBody | None = None) -> dict[str, Any]:
+    """Make the project's site come up: starts the dev server if it's down and returns at once
+    {state: "ready"|"starting"|"failed", url, path, detail, elapsed_s, log_tail?}. A background probe waits for
+    the target URL to answer < 500 (publishing `devserver.status`). Used by the web app's /launch page."""
+    b = body or DevServerEnsureBody()
+    return await _ensure_or_status(request, project_id, b.path, b.url, start=True)
+
+
+@app.get("/api/projects/{project_id}/dev-server/status")
+async def dev_server_probe_status(project_id: str, request: Request, path: str | None = None,
+                                  url: str | None = None) -> dict[str, Any]:
+    """Same shape as /ensure but never starts anything ("stopped" when the server is down)."""
+    return await _ensure_or_status(request, project_id, path, url, start=False)
 
 
 # ------------------------------------------------------------------ chat

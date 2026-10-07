@@ -335,7 +335,7 @@ def test_devserver_managed_start_stop(tmp_path):
         ok, detail = await mgr.wait_ready(cfg, timeout=20)
         assert ok, detail
         assert (await mgr.start(cfg))["pid"] == info["pid"]  # idempotent
-        await mgr.shutdown()  # managed -> stopped
+        await mgr.stop(cfg)  # explicit stop kills the managed server
         assert not port_listening(port)
 
     asyncio.run(main())

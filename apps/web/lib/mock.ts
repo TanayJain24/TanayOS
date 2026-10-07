@@ -793,31 +793,31 @@ function racingScenario(): MockScenario {
         "The 3D race against the AI works again: the countdown starts the race, the AI car loads its trained genome and drives, and finishing the last lap ends the race. One physics issue is left for you to decide on.",
       fixed: [
         item(
-          "Countdown never started the race",
-          "The countdown ticked on a paused clock, so GO never fired. It now runs off the render loop's delta time.",
+          "Countdown starts the race again",
+          "The countdown now runs off the render loop's delta time.",
           ["web/race3d/countdown.js", "web/race3d/game.js"],
-          "Open Race vs AI → press Start. 3-2-1-GO should count down and both cars move on GO.",
+          "Race vs AI → Start → 3-2-1-GO, both cars move",
         ),
         item(
-          "AI opponent sat still on the grid",
-          "best_genome.json was loaded relative to the working directory and silently failed. It's now resolved from the package and validated on load.",
+          "AI car drives after GO",
+          "best_genome.json is resolved from the package and validated on load.",
           ["racing/ai/loader.py", "web/race3d/ai_driver.js"],
-          "After GO, the orange AI car should accelerate and follow the track within ~2 s.",
+          "Race vs AI → after GO → orange AI car follows the track",
         ),
         item(
-          "Race didn't end after the final lap",
-          "Finish-line crossings were compared against the wrong checkpoint index.",
+          "Race ends after the last lap",
+          "Finish-line crossings use the right checkpoint index.",
           ["web/race3d/laps.js"],
-          "Finish 3 laps: a results screen with both cars' lap times should appear.",
+          "Race vs AI → finish 3 laps → results screen with lap times",
         ),
       ],
       not_fixed: [
         item(
-          "AI car clips through walls on tight corners at high speed",
+          "AI car clips through hairpin walls",
           "Happens on the hairpin at ~95% throttle.",
           ["racing/physics/step.py"],
           "",
-          "Needs a physics substep change (60 Hz → 120 Hz), which changes training dynamics — retrain the AI or approve the change first.",
+          "Needs a 120 Hz physics substep, which changes training — approve or retrain first.",
         ),
       ],
       notes: ["No retraining needed — the existing best_genome.json (generation 212) is used."],
@@ -845,14 +845,14 @@ function racingScenario(): MockScenario {
 function pantheonScenario(task: string): MockScenario {
   const fixed: [string, string[], string][] = [
     ["Practice form keeps your draft", ["components/practice-form.tsx"], "Practice → type an answer, refresh → it is still there"],
-    ["Lesson progress double-counted on refresh", ["lib/progress/track.ts"], "Open a lesson, refresh twice → progress stays at one view."],
+    ["Lesson progress counts once per view", ["lib/progress/track.ts"], "Lessons → open one, refresh twice → progress shows one view"],
     ["Dashboard sorts newest first", ["app/dashboard/page.tsx", "lib/queries.ts"], "Dashboard → newest items are at the top"],
-    ["Timed drill auto-submit sent an empty answer", ["components/drill-card.tsx"], "Start a timed drill, type, let it expire → the typed answer is saved."],
+    ["Timed drill keeps your typed answer", ["components/drill-card.tsx"], "Drills → timed drill, type, let it expire → answer saved"],
     ["Settings save without a reload", ["app/settings/page.tsx"], "Settings → change a field → saved without a reload"],
-    ["Leaderboard ignored ties", ["lib/leaderboard.ts"], "Two students with the same score share a rank."],
-    ["Flashcard deck order reset after editing", ["app/decks/[id]/edit/page.tsx"], "Reorder a deck, edit a card → order sticks."],
-    ["Stale cached lesson list after publishing", ["app/lessons/page.tsx"], "Publish a lesson → it appears in /lessons without a hard refresh."],
-    ["Large images get a clear size error", ["lib/upload-limits.ts", "components/image-upload.tsx"], "Upload a >5 MB image → you get a clear size error."],
+    ["Leaderboard ties share a rank", ["lib/leaderboard.ts"], "Leaderboard → two equal scores show the same rank"],
+    ["Deck order sticks after editing", ["app/decks/[id]/edit/page.tsx"], "Decks → reorder, edit a card → order stays"],
+    ["New lessons appear without hard refresh", ["app/lessons/page.tsx"], "Publish a lesson → Lessons list shows it right away"],
+    ["Large images get a clear size error", ["lib/upload-limits.ts", "components/image-upload.tsx"], "Profile → upload a >5 MB image → size error shown"],
   ];
   return {
     key: "pantheon",
@@ -877,11 +877,11 @@ function pantheonScenario(task: string): MockScenario {
     summary: "Fixed 9 of 12 Supabase-reported bugs on staging; 3 need your input.",
     report: {
       summary: "Went through 14 days of Supabase errors: 12 distinct bugs. Fixed 9 on staging (1 migration), 3 need a decision or access I don't have.",
-      fixed: fixed.map(([t, f, v]) => item(t, "", f, v)),
+      fixed: fixed.map(([t, f, v]) => item(t, "Fixed the underlying query/policy; see the files.", f, v)),
       not_fixed: [
-        item("Realtime presence drops after ~10 min", "", ["lib/realtime.ts"], "", "Looks like the Supabase plan's connection limit — needs a dashboard check / plan upgrade."),
-        item("Password reset emails go to spam", "", [], "", "Needs a custom SMTP sender (DNS: SPF/DKIM on pantheon.example.com)."),
-        item("Old practice_log rows with null user_id", "", ["supabase/migrations"], "", "Deleting them is destructive — confirm whether to delete or backfill."),
+        item("Realtime presence drops after ~10 min", "", ["lib/realtime.ts"], "", "Likely the Supabase plan's connection limit — check the dashboard."),
+        item("Password reset emails land in spam", "", [], "", "Needs a custom SMTP sender with SPF/DKIM."),
+        item("Old drill attempts without a user", "", ["supabase/migrations"], "", "Deleting is destructive — confirm delete or backfill."),
       ],
       notes: [
         "Verify the change on staging before promoting to production.",

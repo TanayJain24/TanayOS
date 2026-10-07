@@ -1,6 +1,6 @@
 // TanayOS Verify — side panel. Shows the ship report for the project the active tab belongs to,
 // lets the user mark each fix ✓ Fixed / ✗ Needs work, and sends the ✗ items back to Claude.
-import { api, WS_URL, shipFromEvent, verdictOf, reviewOf, projectUiUrl, pageOrigin } from "./lib/api.js";
+import { api, UI, WS_URL, shipFromEvent, verdictOf, reviewOf, projectUiUrl, pageOrigin } from "./lib/api.js";
 
 const params = new URLSearchParams(location.search);
 const MOCK = params.get("mock");
@@ -29,6 +29,10 @@ function realBackend() {
       return chrome.runtime.sendMessage({ type: "match", tabId, url, fresh });
     },
     project: (pid) => api(`/projects/${encodeURIComponent(pid)}`),
+    // Is the tab's site actually serving? (never starts anything) / start it if it's down
+    siteStatus: (pid, url) => api(`/projects/${encodeURIComponent(pid)}/dev-server/status?url=${encodeURIComponent(url)}`, { timeout: 10000 }),
+    ensureSite: (pid, url) => api(`/projects/${encodeURIComponent(pid)}/dev-server/ensure`, { method: "POST", body: { url }, timeout: 20000 }),
+    reloadTab: (tabId) => chrome.tabs.reload(tabId),
     verdict: (pid, body) => api(`/projects/${encodeURIComponent(pid)}/ship/report/verdict`, { method: "POST", body }),
     sendBack: (pid, body) => api(`/projects/${encodeURIComponent(pid)}/ship/send-back`, { method: "POST", body, timeout: 20000 }),
     connect(onEvent, onStatus) {
@@ -103,7 +107,9 @@ const S = {
   ship: null,
   reportKey: null,
   selected: 0,
-  expanded: new Map(), // item key -> bool (user override)
+  expanded: new Map(), // item key -> bool: "details" disclosure open
+  verifyOpen: new Map(), // item key -> bool: how-to-verify line unclamped
+  site: null, // {state: "down"|"starting", detail, log_tail, since, busy} when the tab's local site isn't serving
   pending: new Map(), // item key -> verdict (in-flight optimistic)
   drafts: new Map(), // item key -> {text, dirty, saving, savedAt}
   confirm: false,
@@ -304,6 +310,9 @@ function projectView() {
     ),
   );
 
+  const site = siteBanner();
+  if (site) out.push(site);
+
   if (report && fixedItems().length) out.push(progressBlock());
 
   const links = (ship.links || []).length ? ship.links : ship.local_url ? [{ label: "Local", url: ship.local_url }] : [];
@@ -316,7 +325,8 @@ function projectView() {
           const here = S.tab && S.tab.url && pageOrigin(S.tab.url) === pageOrigin(l.url);
           return h(
             "a",
-            { class: `link ${here ? "link-here" : ""}`, href: l.url, target: "_blank", title: l.url },
+            // a local link goes through TanayOS /launch: starts the dev server if it's down, waits, redirects
+            { class: `link ${here ? "link-here" : ""}`, href: isLocalSite(l.url) && S.projectId ? `${UI}/launch?project=${encodeURIComponent(S.projectId)}&url=${encodeURIComponent(l.url)}` : l.url, target: "_blank", title: l.url },
             h("span", { class: "link-label" }, l.label),
             h("span", { class: "link-host mono" }, host(l.url)),
             here ? h("span", { class: "link-badge" }, "this tab") : h("span", { class: "link-arrow" }, "↗"),
@@ -378,7 +388,7 @@ function projectView() {
               { class: "blocker" },
               h("div", { class: "blocker-title" }, it.title),
               it.blocker ? h("div", { class: "blocker-why" }, h("span", { class: "label" }, "Blocker"), it.blocker) : null,
-              it.detail ? h("div", { class: "muted small" }, it.detail) : null,
+              it.detail ? h("details", { class: "site-log" }, h("summary", null, "details"), h("p", { class: "detail" }, it.detail)) : null,
             ),
           ),
         ),
@@ -440,70 +450,101 @@ function progressBlock() {
 }
 
 function isExpanded(it, i) {
-  const k = itemKey(i, it);
-  if (S.expanded.has(k)) return S.expanded.get(k);
-  return verdictOf(it) !== "fixed"; // unchecked + needs work open by default
+  // the "details" disclosure (what Claude changed + files): collapsed unless the user opened it
+  return !!S.expanded.get(itemKey(i, it));
 }
 
 function itemCard(it, i) {
   const k = itemKey(i, it);
   const v = S.pending.has(k) ? S.pending.get(k) : verdictOf(it);
   const open = isExpanded(it, i);
+  const verifyFull = !!S.verifyOpen.get(k);
   const selected = S.selected === i;
   const draft = S.drafts.get(k);
   const noteVal = draft ? draft.text : it.note || "";
-
-  const toggle = () => {
-    S.selected = i;
-    S.expanded.set(k, !open);
-    render();
+  const hasDetails = !!(it.detail || (it.files || []).length);
+  const select = () => {
+    if (S.selected !== i) {
+      S.selected = i;
+      markSelected();
+    }
   };
+  const vbtn = (kind, icon, label, key) =>
+    h(
+      "button",
+      {
+        class: `vbtn vbtn-${kind === "fixed" ? "fixed" : "work"} ${v === kind ? "on" : ""}`,
+        "aria-pressed": v === kind ? "true" : "false",
+        "aria-label": label,
+        title: `${label} (${key})`,
+        onclick: (e) => {
+          e.stopPropagation();
+          S.selected = i;
+          setVerdict(i, v === kind ? "unchecked" : kind);
+        },
+      },
+      icon,
+    );
 
   return h(
     "li",
-    { class: `item v-${v} ${selected ? "selected" : ""} ${open ? "open" : ""}`, dataset: { index: i }, onclick: () => { if (S.selected !== i) { S.selected = i; markSelected(); } } },
-    h(
-      "button",
-      { class: "item-head", "aria-expanded": open ? "true" : "false", onclick: (e) => { e.stopPropagation(); toggle(); } },
-      h("span", { class: "item-num" }, v === "fixed" ? "✓" : v === "needs_work" ? "✗" : String(i + 1)),
-      h("span", { class: "item-title" }, it.title),
-      h("span", { class: "chev", "aria-hidden": "true" }, "›"),
-    ),
-    open
-      ? h(
-          "div",
-          { class: "item-body" },
-          it.how_to_verify ? h("div", { class: "verify" }, h("div", { class: "label" }, "How to verify"), h("p", null, it.how_to_verify)) : null,
-          it.detail ? h("p", { class: "detail" }, it.detail) : null,
-          (it.files || []).length ? h("div", { class: "files" }, it.files.map((f) => h("span", { class: "file mono", title: f }, f))) : null,
-        )
-      : null,
+    { class: `item v-${v} ${selected ? "selected" : ""}`, dataset: { index: i }, onclick: select },
     h(
       "div",
-      { class: "verdicts" },
+      { class: "item-row" },
+      h("span", { class: "item-num" }, v === "fixed" ? "✓" : v === "needs_work" ? "✗" : String(i + 1)),
       h(
-        "button",
-        {
-          class: `vbtn vbtn-fixed ${v === "fixed" ? "on" : ""}`,
-          "aria-pressed": v === "fixed" ? "true" : "false",
-          title: "Fixed properly (f)",
-          onclick: (e) => { e.stopPropagation(); S.selected = i; setVerdict(i, v === "fixed" ? "unchecked" : "fixed"); },
-        },
-        h("span", { class: "vicon" }, "✓"),
-        "Fixed",
+        "div",
+        { class: "item-main" },
+        h("div", { class: "item-title", title: it.title }, it.title),
+        it.how_to_verify
+          ? h(
+              "p",
+              {
+                class: `item-verify ${verifyFull ? "full" : ""}`,
+                title: verifyFull ? "" : "Click to show all",
+                onclick: (e) => {
+                  e.stopPropagation();
+                  S.selected = i;
+                  S.verifyOpen.set(k, !verifyFull);
+                  render();
+                },
+              },
+              it.how_to_verify,
+            )
+          : null,
       ),
-      h(
-        "button",
-        {
-          class: `vbtn vbtn-work ${v === "needs_work" ? "on" : ""}`,
-          "aria-pressed": v === "needs_work" ? "true" : "false",
-          title: "Still needs work (n)",
-          onclick: (e) => { e.stopPropagation(); S.selected = i; setVerdict(i, v === "needs_work" ? "unchecked" : "needs_work"); },
-        },
-        h("span", { class: "vicon" }, "✗"),
-        "Needs work",
-      ),
+      h("div", { class: "vbtns" }, vbtn("fixed", "✓", "Fixed", "f"), vbtn("needs_work", "✗", "Needs work", "n")),
     ),
+    hasDetails
+      ? h(
+          "div",
+          { class: "item-more" },
+          h(
+            "button",
+            {
+              class: `more-toggle ${open ? "open" : ""}`,
+              "aria-expanded": open ? "true" : "false",
+              onclick: (e) => {
+                e.stopPropagation();
+                S.selected = i;
+                S.expanded.set(k, !open);
+                render();
+              },
+            },
+            h("span", { class: "chev", "aria-hidden": "true" }, "›"),
+            "details",
+          ),
+          open
+            ? h(
+                "div",
+                { class: "item-body" },
+                it.detail ? h("p", { class: "detail" }, it.detail) : null,
+                (it.files || []).length ? h("div", { class: "files" }, it.files.map((f) => h("span", { class: "file mono", title: f }, f))) : null,
+              )
+            : null,
+        )
+      : null,
     v === "needs_work"
       ? h(
           "div",
@@ -520,6 +561,110 @@ function itemCard(it, i) {
           h("span", { class: "note-status" }, draft && draft.saving ? "Saving…" : draft && draft.dirty ? "Edited" : draft && draft.savedAt ? "Saved" : ""),
         )
       : null,
+  );
+}
+
+// ------------------------------------------------------------------ "site is down" banner
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
+const UI_ORIGINS = new Set(["http://127.0.0.1:4100", "http://localhost:4100"]);
+const isLocalSite = (url) => {
+  try {
+    const u = new URL(url);
+    return (u.protocol === "http:" || u.protocol === "https:") && LOCAL_HOSTS.has(u.hostname) && !UI_ORIGINS.has(u.origin);
+  } catch {
+    return false;
+  }
+};
+
+let siteSeq = 0;
+let siteTimer = null;
+
+/** Ask TanayOS whether the tab's local site is serving (it never starts anything here). */
+async function checkSite() {
+  clearTimeout(siteTimer);
+  const seq = ++siteSeq;
+  const tab = S.tab;
+  const pid = S.projectId;
+  if (S.view !== "project" || !tab || !tab.url || !pid || !isLocalSite(tab.url) || !backend.siteStatus) {
+    if (S.site) {
+      S.site = null;
+      render();
+    }
+    return;
+  }
+  let st = null;
+  try {
+    st = await backend.siteStatus(pid, tab.url);
+  } catch {
+    st = null; // offline / not this project's origin: no banner
+  }
+  if (seq !== siteSeq || S.projectId !== pid) return;
+  const prev = S.site;
+  if (!st || st.state === "ready") {
+    S.site = null;
+    if (prev) {
+      // it was down/starting and now serves: show the real page
+      try {
+        await backend.reloadTab(tab.id);
+      } catch {}
+    }
+  } else if (st.state === "starting") {
+    S.site = { state: "starting", detail: st.detail || "compiling", since: (prev && prev.since) || Date.now(), busy: false };
+  } else {
+    S.site = { state: "down", detail: st.detail || "", log_tail: st.log_tail || "", since: null, busy: false, failed: st.state === "failed" };
+  }
+  render();
+  siteTimer = setTimeout(checkSite, S.site && S.site.state === "starting" ? 1000 : 6000);
+}
+
+async function startSite() {
+  const tab = S.tab;
+  if (!tab || !S.projectId || !S.site) return;
+  S.site = { ...S.site, busy: true };
+  render();
+  try {
+    const st = await backend.ensureSite(S.projectId, tab.url);
+    if (st.state === "ready") {
+      S.site = null;
+      render();
+      await backend.reloadTab(tab.id);
+      return;
+    }
+    S.site = st.state === "failed"
+      ? { state: "down", detail: st.detail || "", log_tail: st.log_tail || "", busy: false, failed: true }
+      : { state: "starting", detail: st.detail || "starting", since: Date.now(), busy: false };
+  } catch (e) {
+    S.site = { ...S.site, busy: false };
+    toast(`Couldn't start it: ${e.message || e}`);
+  }
+  render();
+  clearTimeout(siteTimer);
+  siteTimer = setTimeout(checkSite, 1000);
+}
+
+function siteBanner() {
+  const s = S.site;
+  if (!s) return null;
+  if (s.state === "starting") {
+    const secs = s.since ? Math.round((Date.now() - s.since) / 1000) : 0;
+    return h(
+      "div",
+      { class: "site site-starting", role: "status" },
+      h("span", { class: "site-spin", "aria-hidden": "true" }),
+      h("span", null, `Starting the site… ${s.detail || "compiling"} (${secs}s). This tab reloads when it's ready.`),
+    );
+  }
+  return h(
+    "div",
+    { class: "site site-down", role: "alert" },
+    h(
+      "div",
+      { class: "site-row" },
+      h("span", null, h("strong", null, s.failed ? "Site didn't come up" : "Site is down"), s.detail ? h("span", { class: "muted" }, ` — ${s.detail}`) : null),
+      h("button", { class: "btn btn-primary btn-sm", disabled: !!s.busy, onclick: startSite }, s.busy ? "Starting…" : s.failed ? "Retry" : "Start it"),
+    ),
+    s.log_tail ? h("details", { class: "site-log" }, h("summary", null, "log"), h("pre", null, s.log_tail)) : null,
   );
 }
 
@@ -775,6 +920,7 @@ async function rematch(fresh) {
   if (!entry || entry.offline) {
     S.view = "offline";
     S.projectId = null;
+    S.site = null;
     render();
     return;
   }
@@ -797,12 +943,14 @@ async function rematch(fresh) {
   S.pinned = !!r.pinned;
   S.view = "project";
   applyShip(r.ship);
+  checkSite();
 }
 
 function showNoMatch() {
   S.view = "nomatch";
   S.projectId = null;
   S.ship = null;
+  S.site = null;
   render();
 }
 

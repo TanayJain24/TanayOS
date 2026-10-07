@@ -308,3 +308,17 @@ def test_cleanup_refuses_untracked_or_moved_worktree(tmp_path, fake_claude, git_
         assert Path(a.worktree_path).exists()
 
     asyncio.run(main())
+
+
+def test_lingering_process_after_result_counts_as_completed(tmp_path, fake_claude, monkeypatch):
+    mgr, _ = make(tmp_path, fake_claude, monkeypatch, mode="linger", result_grace_s=0.5)
+    proj = tmp_path / "p"
+    proj.mkdir()
+
+    async def main():
+        a = await mgr.start(project=ProjectConfig(id="p", name="P", path=str(proj)), prompt="start server",
+                            use_worktree=False)
+        return await wait_done(mgr, a.id, timeout=10)
+
+    a = asyncio.run(main())
+    assert a.status == AgentStatus.COMPLETED and a.summary == "Server is up."

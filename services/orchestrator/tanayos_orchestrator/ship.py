@@ -759,19 +759,17 @@ class ShipService:
                 port = self.devservers.port_of(cfg)
                 was_running = self.devservers._alive(cfg.id) is not None or (
                     bool(port) and await asyncio.to_thread(port_listening, port))
-                info = await self.devservers.start(cfg)
-                ok, detail = await self.devservers.wait_ready(cfg, self.server_timeout_s)
-                if ok:
+                # same path as the UI's /launch: start if down (publishes server.started), wait until it serves
+                info = await self.devservers.wait_probe(cfg, None, self.server_timeout_s)
+                if info["state"] == "ready":
                     url = self.devservers.url_of(cfg)
                     st.local_url = url
                     # No browser auto-open: the UI shows a "Task done — Open localhost" notice (ready_notice).
                     who = "started by TanayOS" if info.get("managed") and not was_running else "already running"
-                    self._end(step, "ok", f"{detail} ({who}); ready at {url}")
-                    if not was_running:
-                        await self.orch.bus.publish(Event(type="server.started", project_id=pid, agent_id=st.agent_id,
-                                                          task_id=st.task_id, data={**info, "url": url}))
+                    self._end(step, "ok", f"{info.get('detail') or 'ready'} ({who}); ready at {url}")
                 else:
-                    self._end(step, "failed", detail)
+                    tail = info.get("log_tail") or ""
+                    self._end(step, "failed", (info.get("detail") or "dev server not ready") + (f"\n{tail}" if tail else ""))
             except Exception as exc:
                 self._end(step, "failed", f"could not start the dev server: {exc}")
             await self._changed(pid)
