@@ -1,0 +1,24 @@
+# Top-level keys = EvoRacingSim (project racing-ai). Per-repo detail under by_project.
+cwd: ~/code/EvoRacingSim
+dev: .venv/bin/python main.py          # needs Docker + evo-torcs:dev/evo images; http://127.0.0.1:8000
+port: 8000
+test: .venv/bin/python -m pytest -q
+build: null
+lint: null
+
+by_project:
+  racing-ai:
+    cwd: ~/code/EvoRacingSim
+    dev: .venv/bin/python main.py
+    port: 8000                         # also noVNC 3D view on 6080, container ports 9100+K
+    test: .venv/bin/python -m pytest -q
+    build: docker build -t evo-torcs:dev docker/torcs && docker build -t evo-torcs:evo -f docker/torcs/Dockerfile.evo docker/torcs
+    lint: null
+    smoke: .venv/bin/python -m scripts.train_smoke --gens 2 --population 20 --containers 2
+  racing-generations:
+    cwd: ~/code/RacingGenerations
+    dev: .venv/bin/python main.py
+    port: 8000                         # same default as EvoRacingSim; pass --port to run both
+    test: .venv/bin/python -m pytest -q
+    build: null
+    lint: null

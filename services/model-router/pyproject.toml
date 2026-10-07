@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tanayos-router"
+version = "0.1.0"
+description = "TanayOS model router: hybrid rules+LLM intent routing and local-first answer chain (Ollama, Gemini REST)."
+requires-python = ">=3.11"
+# tanayos-core (packages/py-core) is installed editable separately; not on PyPI.
+dependencies = [
+  "httpx>=0.27",
+  "pydantic>=2.9",
+  "python-dotenv>=1.0",
+  "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["tanayos_router"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: needs a running Ollama with the local model (skipped otherwise)"]

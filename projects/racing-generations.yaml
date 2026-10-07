@@ -1,0 +1,11 @@
+id: racing-generations
+name: Racing Generations
+path: ~/code/RacingGenerations
+aliases: [racing generations, generations, highway-env, neat, map-elites, poet, rewards]
+description: Older highway-env racing simulator with GA, NEAT, MAP-Elites and POET.
+repository: github.com/TanayJain24/racecar-simulator
+default_agent: claude-code
+development: {command: .venv/bin/python main.py --port 8001, port: 8001}
+testing: {command: .venv/bin/python -m pytest -q}
+skills: [racing-ai, git]
+color: "#ffc35c"

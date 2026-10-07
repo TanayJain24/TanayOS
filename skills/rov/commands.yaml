@@ -1,0 +1,45 @@
+# ROV is a folder of subprojects, not one repo. Top-level keys = X19-Surface (main active repo).
+cwd: ~/code/ROV/X19-Surface/X19-Surface
+dev: ./launch --dev                 # tmux; Flask on FLASK_PORT (default 5013); Linux-targeted
+port: 5013
+test: null
+build: ./scripts/compile_protos.sh  # protobuf bindings; CSS: (cd src/frontend && npm run build:css)
+lint: null
+
+by_project:
+  x19-surface:
+    cwd: ~/code/ROV/X19-Surface/X19-Surface
+    git: true
+    dev: ./launch --dev
+    stop: ./launch --stop
+    port: 5013
+    test: null
+    build: ./scripts/compile_protos.sh
+    lint: null
+  x18-cv:
+    cwd: ~/code/ROV/X18-CV/X18-CV
+    git: true
+    dev: null                       # standalone scripts, e.g. python main.py
+    test: null
+    build: null
+    lint: null
+  x18-cv-model-viewer:
+    cwd: ~/code/ROV/X18-CV/X18-CV/model_viewer
+    dev: npm run dev
+    test: null
+    build: npm run build
+    lint: null
+  iceberg-image-measure-viewer:
+    cwd: ~/code/ROV/IcebergTask/image-measure-viewer
+    git: false
+    dev: npm run dev
+    test: null
+    build: npm run build
+    lint: npm run lint
+  reality-capture-viewer:
+    cwd: ~/code/ROV/RealityCaptureViewer
+    git: false
+    dev: npm run dev
+    test: null
+    build: npm run build
+    lint: null

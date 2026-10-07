@@ -1,0 +1,21 @@
+[project]
+name = "tanayos-agents"
+version = "0.1.0"
+description = "TanayOS agent manager: Claude Code runs in PTYs + git worktrees, and Claude usage monitoring."
+requires-python = ">=3.12"
+# Stdlib only (pty/os/asyncio/subprocess). Requires tanayos-core, installed editable from
+# packages/py-core in the shared repo .venv (not listed: it is not on any index).
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["tanayos_agents"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

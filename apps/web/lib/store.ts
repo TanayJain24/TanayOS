@@ -1,0 +1,224 @@
+"use client";
+
+import { create } from "zustand";
+import type { Health } from "./api";
+import type {
+  Agent,
+  AgentStatus,
+  ChatMessage,
+  ClaudeUsageSnapshot,
+  ModelInfo,
+  Project,
+  Task,
+  TaskStatus,
+  TanayEvent,
+} from "./types";
+
+export type ConnectionMode = "connecting" | "live" | "mock";
+
+export interface OutputBuffer {
+  /** chunks ordered by seq */
+  items: { seq: number; chunk: string }[];
+  /** true once the initial backlog (GET /output) has been merged */
+  loaded: boolean;
+}
+
+export const ACTIVE_AGENT: AgentStatus[] = ["QUEUED", "STARTING", "RUNNING", "WAITING"];
+export const isAgentActive = (a: Pick<Agent, "status">) => ACTIVE_AGENT.includes(a.status);
+
+const MAX_EVENTS = 300;
+const MAX_OUTPUT_ITEMS = 5000;
+
+interface State {
+  mode: ConnectionMode;
+  wsConnected: boolean;
+  health: Health | null;
+  projects: Project[];
+  agents: Agent[];
+  tasks: Task[];
+  events: TanayEvent[]; // newest first
+  usage: ClaudeUsageSnapshot | null;
+  models: ModelInfo[];
+  chat: ChatMessage[]; // oldest first
+  chatPending: boolean;
+  outputs: Record<string, OutputBuffer>;
+
+  set: (partial: Partial<State>) => void;
+  upsertProject: (p: Partial<Project> & { id: string }) => void;
+  upsertAgent: (a: Partial<Agent> & { id: string }) => void;
+  upsertTask: (t: Partial<Task> & { id: string }) => void;
+  pushEvent: (e: TanayEvent) => void;
+  addChat: (m: ChatMessage) => void;
+  setOutputBacklog: (agentId: string, chunks: string[], startSeq?: number) => void;
+  appendOutput: (agentId: string, chunk: string, seq?: number) => void;
+}
+
+function upsert<T extends { id: string }>(list: T[], item: Partial<T> & { id: string }, prepend = false): T[] {
+  const idx = list.findIndex((x) => x.id === item.id);
+  if (idx === -1) return prepend ? [item as T, ...list] : [...list, item as T];
+  const next = list.slice();
+  next[idx] = { ...list[idx], ...item };
+  return next;
+}
+
+export const useStore = create<State>((set) => ({
+  mode: "connecting",
+  wsConnected: false,
+  health: null,
+  projects: [],
+  agents: [],
+  tasks: [],
+  events: [],
+  usage: null,
+  models: [],
+  chat: [],
+  chatPending: false,
+  outputs: {},
+
+  set: (partial) => set(partial),
+
+  upsertProject: (p) => set((s) => ({ projects: upsert(s.projects, p) })),
+  upsertAgent: (a) => set((s) => ({ agents: upsert(s.agents, a, true) })),
+  upsertTask: (t) => set((s) => ({ tasks: upsert(s.tasks, t, true) })),
+
+  pushEvent: (e) =>
+    set((s) => (s.events.some((x) => x.id === e.id) ? s : { events: [e, ...s.events].slice(0, MAX_EVENTS) })),
+
+  addChat: (m) =>
+    set((s) => {
+      if (s.chat.some((x) => x.id === m.id)) return { chat: s.chat.map((x) => (x.id === m.id ? m : x)) };
+      if (m.role === "user") {
+        // Replace the optimistic local copy of this message, if any.
+        const local = s.chat.findIndex((x) => x.id.startsWith("local_") && x.content === m.content);
+        if (local !== -1) {
+          const chat = s.chat.slice();
+          chat[local] = m;
+          return { chat };
+        }
+      }
+      return { chat: [...s.chat, m] };
+    }),
+
+  setOutputBacklog: (agentId, chunks, startSeq = 0) =>
+    set((s) => {
+      const backlog = chunks.map((chunk, i) => ({ seq: startSeq + i, chunk }));
+      const lastSeq = backlog.length ? backlog[backlog.length - 1].seq : startSeq - 1;
+      const live = (s.outputs[agentId]?.items ?? []).filter((x) => x.seq > lastSeq);
+      return { outputs: { ...s.outputs, [agentId]: { items: [...backlog, ...live].slice(-MAX_OUTPUT_ITEMS), loaded: true } } };
+    }),
+
+  appendOutput: (agentId, chunk, seq) =>
+    set((s) => {
+      const buf = s.outputs[agentId] ?? { items: [], loaded: false };
+      const last = buf.items.length ? buf.items[buf.items.length - 1].seq : -1;
+      const nextSeq = typeof seq === "number" ? seq : last + 1;
+      if (nextSeq <= last) return s; // duplicate / already in backlog
+      const items = [...buf.items, { seq: nextSeq, chunk }].slice(-MAX_OUTPUT_ITEMS);
+      return { outputs: { ...s.outputs, [agentId]: { ...buf, items } } };
+    }),
+}));
+
+const AGENT_EVENT_STATUS: Partial<Record<string, AgentStatus>> = {
+  "agent.started": "RUNNING",
+  "agent.completed": "COMPLETED",
+  "agent.failed": "FAILED",
+};
+const TASK_EVENT_STATUS: Partial<Record<string, TaskStatus>> = {
+  "task.started": "IN_PROGRESS",
+  "task.completed": "DONE",
+  "task.failed": "FAILED",
+};
+
+const looksLike = (d: unknown, keys: string[]): d is Record<string, unknown> =>
+  !!d && typeof d === "object" && keys.every((k) => k in (d as object));
+
+/**
+ * Apply a server event to the store. Returns which collections might be stale
+ * (the payload shapes for some events are loose, so the caller can refetch).
+ */
+export function applyEvent(e: TanayEvent): { stale: ("projects" | "agents" | "tasks")[] } {
+  const s = useStore.getState();
+  const d = (e.data ?? {}) as Record<string, unknown>;
+  const stale: ("projects" | "agents" | "tasks")[] = [];
+
+  if (e.type === "agent.output") {
+    if (e.agent_id && typeof d.chunk === "string") s.appendOutput(e.agent_id, d.chunk, typeof d.seq === "number" ? d.seq : undefined);
+    return { stale };
+  }
+
+  s.pushEvent(e);
+
+  switch (e.type) {
+    case "agent.status":
+    case "agent.started":
+    case "agent.completed":
+    case "agent.failed": {
+      const agentObj = (looksLike(d.agent, ["id", "status"]) ? d.agent : looksLike(d, ["id", "status", "task"]) ? d : null) as Agent | null;
+      if (agentObj) s.upsertAgent(agentObj);
+      else if (e.agent_id) {
+        const status = (d.status as AgentStatus) ?? AGENT_EVENT_STATUS[e.type];
+        const known = s.agents.some((a) => a.id === e.agent_id);
+        if (known && status) {
+          s.upsertAgent({
+            id: e.agent_id,
+            status,
+            ...(typeof d.exit_code === "number" ? { exit_code: d.exit_code } : {}),
+            ...(status === "COMPLETED" || status === "FAILED" || status === "STOPPED" ? { finished_at: e.ts } : {}),
+          });
+        }
+        if (!known) stale.push("agents");
+      }
+      if (e.type !== "agent.status") stale.push("projects");
+      break;
+    }
+    case "task.created":
+    case "task.started":
+    case "task.updated":
+    case "task.completed":
+    case "task.failed": {
+      const taskObj = (looksLike(d.task, ["id", "title"]) ? d.task : looksLike(d, ["id", "title", "status"]) ? d : null) as Task | null;
+      if (taskObj) s.upsertTask(taskObj);
+      else if (e.task_id && s.tasks.some((t) => t.id === e.task_id)) {
+        const status = (d.status as TaskStatus) ?? TASK_EVENT_STATUS[e.type];
+        if (status) s.upsertTask({ id: e.task_id, status });
+      } else stale.push("tasks");
+      stale.push("projects");
+      break;
+    }
+    case "project.created":
+    case "project.updated": {
+      const p = (looksLike(d.project, ["id"]) ? d.project : looksLike(d, ["id", "name"]) ? d : null) as Project | null;
+      if (p) s.upsertProject(p);
+      else if (e.project_id && s.projects.some((x) => x.id === e.project_id)) s.upsertProject({ id: e.project_id, ...(d as Partial<Project>) });
+      else stale.push("projects");
+      break;
+    }
+    case "chat.message":
+      if (looksLike(d, ["id", "role", "content"])) s.addChat(d as unknown as ChatMessage);
+      break;
+    case "usage.claude":
+      if (looksLike(d, ["windows"])) s.set({ usage: d as unknown as ClaudeUsageSnapshot });
+      else {
+        const snap = (e.data as Record<string, unknown>)?.snapshot;
+        if (looksLike(snap, ["windows"])) s.set({ usage: snap as unknown as ClaudeUsageSnapshot });
+      }
+      break;
+  }
+  return { stale };
+}
+
+/* ---------- selectors ---------- */
+
+export const selectRunningAgents = (s: State) => s.agents.filter(isAgentActive).length;
+
+export function projectAgentCount(agents: Agent[], projectId: string) {
+  return agents.filter((a) => a.project_id === projectId && isAgentActive(a)).length;
+}
+
+export function projectHasFailure(agents: Agent[], projectId: string) {
+  // most recent agent for project failed
+  const mine = agents.filter((a) => a.project_id === projectId);
+  if (!mine.length) return false;
+  const latest = mine.reduce((a, b) => ((a.started_at ?? "") > (b.started_at ?? "") ? a : b));
+  return latest.status === "FAILED";
+}

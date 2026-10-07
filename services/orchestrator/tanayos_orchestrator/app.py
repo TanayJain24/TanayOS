@@ -1,0 +1,399 @@
+"""FastAPI app: REST under /api + WebSocket /ws. See docs/CONTRACTS.md."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ValidationError
+from tanayos_core.models import (
+    Agent,
+    ChatMessage,
+    ChatRequest,
+    ClaudeUsageSnapshot,
+    Event,
+    ModelInfo,
+    Project,
+    ProjectConfig,
+    ProjectStatus,
+    Task,
+    UsageRecord,
+)
+
+from . import fallbacks
+from .app_helpers import merged_models, usage_summary
+from .chat import ChatService
+from .settings import load_settings
+from .state import Orchestrator
+
+log = logging.getLogger("tanayos.orchestrator")
+
+CORS_ORIGINS = ["http://127.0.0.1:4100", "http://localhost:4100"]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    settings = load_settings()
+    orch = Orchestrator(settings)
+    await orch.startup()
+    app.state.orch = orch
+    app.state.chat = ChatService(orch)
+    log.info("TanayOS orchestrator ready (db=%s) components=%s", settings.db_path, orch.components)
+    try:
+        yield
+    finally:
+        await orch.shutdown()
+
+
+app = FastAPI(title="TanayOS Orchestrator", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+)
+
+
+@app.exception_handler(fallbacks.AgentManagerUnavailable)
+async def _agents_unavailable(_: Request, exc: fallbacks.AgentManagerUnavailable):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(KeyError)
+async def _key_error(_: Request, exc: KeyError):
+    return JSONResponse(status_code=404, content={"detail": str(exc.args[0] if exc.args else exc)})
+
+
+@app.exception_handler(FileNotFoundError)
+async def _fnf(_: Request, exc: FileNotFoundError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def _other(_: Request, exc: Exception):
+    # agent-manager domain errors (AgentError, AgentConflictError, ...) are user-facing conflicts, not 500s
+    if type(exc).__module__.startswith("tanayos_agents"):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+    log.exception("unhandled error", exc_info=exc)
+    return JSONResponse(status_code=500, content={"detail": f"internal error: {exc!r}"})
+
+
+def O(request: Request) -> Orchestrator:  # noqa: N802
+    return request.app.state.orch
+
+
+# ------------------------------------------------------------------ health
+
+async def _ollama_up(host: str) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=1.0) as c:
+            r = await c.get(host.rstrip("/") + "/api/tags")
+            return r.status_code == 200
+    except Exception:
+        return False
+
+
+@app.get("/api/health")
+async def health(request: Request) -> dict[str, Any]:
+    orch = O(request)
+    s = orch.settings
+    return {
+        "ok": True,
+        "ollama": await _ollama_up(s.ollama_host),
+        "gemini": bool(s.gemini_api_key),
+        "claude_cli": shutil.which(s.claude_bin) is not None,
+        "components": orch.components,  # which real components loaded: module name or "fallback"
+        "component_details": orch.component_details,
+        "db": str(s.db_path),
+        "project_load_errors": orch.project_load_errors,
+    }
+
+
+# ------------------------------------------------------------------ projects
+
+class ProjectPatch(BaseModel):
+    status: ProjectStatus | None = None
+    description: str | None = None
+
+
+@app.get("/api/projects", response_model=list[Project])
+async def list_projects(request: Request):
+    return await O(request).build_projects()
+
+
+@app.get("/api/projects/{project_id}")
+async def get_project(project_id: str, request: Request, activity_limit: int = 50) -> dict[str, Any]:
+    orch = O(request)
+    p = await orch.get_project(project_id)
+    if p is None:
+        raise HTTPException(404, f"project {project_id!r} not found")
+    return {
+        "project": p.model_dump(mode="json"),
+        "agents": [a.model_dump(mode="json") for a in orch.list_agents(project_id=project_id)],
+        "tasks": [t.model_dump(mode="json") for t in orch.db.list_tasks(project_id=project_id)],
+        "activity": [e.model_dump(mode="json") for e in orch.db.list_events(limit=activity_limit, project_id=project_id)],
+    }
+
+
+@app.post("/api/projects", response_model=Project)
+async def create_project(cfg: ProjectConfig, request: Request):
+    orch = O(request)
+    if orch.db.project_row(cfg.id) is not None or (orch.settings.projects_dir / f"{cfg.id}.yaml").exists():
+        raise HTTPException(409, f"project {cfg.id!r} already exists")
+    orch.write_project_yaml(cfg)
+    orch.db.upsert_project_config(cfg)
+    project = await orch.get_project(cfg.id)
+    await orch.bus.publish(Event(type="project.created", project_id=cfg.id, data=project.model_dump(mode="json")))
+    return project
+
+
+@app.patch("/api/projects/{project_id}", response_model=Project)
+async def patch_project(project_id: str, patch: ProjectPatch, request: Request):
+    orch = O(request)
+    if orch.db.project_row(project_id) is None:
+        raise HTTPException(404, f"project {project_id!r} not found")
+    orch.db.update_project(
+        project_id, status=patch.status.value if patch.status else None, description=patch.description,
+    )
+    project = await orch.get_project(project_id)
+    await orch.bus.publish(Event(type="project.updated", project_id=project_id, data=project.model_dump(mode="json")))
+    return project
+
+
+# ------------------------------------------------------------------ tasks
+
+@app.get("/api/tasks", response_model=list[Task])
+async def list_tasks(request: Request, project_id: str | None = None, status: str | None = None, limit: int = 500):
+    return O(request).db.list_tasks(project_id=project_id, status=status, limit=limit)
+
+
+@app.post("/api/tasks", response_model=Task)
+async def create_task(request: Request, body: dict[str, Any] = Body(...)):
+    orch = O(request)
+    try:
+        task = Task.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False))
+    if orch.db.get_task(task.id):
+        raise HTTPException(409, f"task {task.id!r} already exists")
+    return await orch.create_task(task)
+
+
+@app.get("/api/tasks/{task_id}", response_model=Task)
+async def get_task(task_id: str, request: Request):
+    t = O(request).db.get_task(task_id)
+    if t is None:
+        raise HTTPException(404, f"task {task_id!r} not found")
+    return t
+
+
+@app.patch("/api/tasks/{task_id}", response_model=Task)
+async def patch_task(task_id: str, request: Request, body: dict[str, Any] = Body(...)):
+    orch = O(request)
+    task = orch.db.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, f"task {task_id!r} not found")
+    body.pop("id", None)
+    try:
+        return await orch.update_task(task, body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False))
+
+
+# ------------------------------------------------------------------ agents
+
+class StartAgent(BaseModel):
+    project_id: str
+    prompt: str
+    task_id: str | None = None
+    use_worktree: bool = True
+
+
+class AgentInput(BaseModel):
+    text: str
+
+
+@app.get("/api/agents", response_model=list[Agent])
+async def list_agents(request: Request, project_id: str | None = None, active: int = 0):
+    return O(request).list_agents(project_id=project_id, active=bool(active))
+
+
+@app.post("/api/agents", response_model=Agent)
+async def start_agent(body: StartAgent, request: Request):
+    orch = O(request)
+    cfg = orch.project_config(body.project_id)
+    if cfg is None:
+        raise HTTPException(404, f"project {body.project_id!r} not found")
+    if body.task_id and orch.db.get_task(body.task_id) is None:
+        raise HTTPException(404, f"task {body.task_id!r} not found")
+    return await orch.start_agent(cfg, body.prompt, task_id=body.task_id, use_worktree=body.use_worktree)
+
+
+def _known_agent(orch: Orchestrator, agent_id: str) -> None:
+    if orch.get_agent(agent_id) is None:
+        raise HTTPException(404, f"agent {agent_id!r} not found")
+
+
+@app.get("/api/agents/{agent_id}", response_model=Agent)
+async def get_agent(agent_id: str, request: Request):
+    a = O(request).get_agent(agent_id)
+    if a is None:
+        raise HTTPException(404, f"agent {agent_id!r} not found")
+    return a
+
+
+@app.post("/api/agents/{agent_id}/stop", response_model=Agent)
+async def stop_agent(agent_id: str, request: Request):
+    orch = O(request)
+    _known_agent(orch, agent_id)
+    agent = await orch.agent_manager.stop(agent_id)
+    orch.record_agent(agent)
+    return agent
+
+
+@app.post("/api/agents/{agent_id}/restart", response_model=Agent)
+async def restart_agent(agent_id: str, request: Request):
+    orch = O(request)
+    _known_agent(orch, agent_id)
+    agent = await orch.agent_manager.restart(agent_id)
+    orch.record_agent(agent)
+    return agent
+
+
+@app.post("/api/agents/{agent_id}/input")
+async def agent_input(agent_id: str, body: AgentInput, request: Request) -> dict[str, bool]:
+    orch = O(request)
+    _known_agent(orch, agent_id)
+    await orch.agent_manager.send_input(agent_id, body.text)
+    return {"ok": True}
+
+
+@app.get("/api/agents/{agent_id}/output")
+async def agent_output(agent_id: str, request: Request, since: int = Query(0, ge=0)) -> dict[str, Any]:
+    orch = O(request)
+    page = getattr(orch.agent_manager, "output_page", None)
+    if page is not None:  # real manager: ring buffer with absolute sequence numbers
+        chunks, nxt = page(agent_id, since)
+        chunks = list(chunks)
+    else:
+        chunks = list(orch.agent_manager.output(agent_id, since))
+        nxt = since + len(chunks)
+    if not chunks and orch.get_agent(agent_id) is None:
+        raise HTTPException(404, f"agent {agent_id!r} not found")
+    return {"chunks": chunks, "next": max(nxt, since)}
+
+
+@app.get("/api/agents/{agent_id}/diff")
+async def agent_diff(agent_id: str, request: Request) -> dict[str, str]:
+    orch = O(request)
+    _known_agent(orch, agent_id)
+    return {"diff": await orch.agent_manager.diff(agent_id)}
+
+
+# ------------------------------------------------------------------ chat
+
+@app.post("/api/chat", response_model=ChatMessage)
+async def chat(req: ChatRequest, request: Request):
+    if not req.message.strip() and not req.attachments:
+        raise HTTPException(422, "empty message")
+    return await request.app.state.chat.handle(req)
+
+
+@app.get("/api/chat/history", response_model=list[ChatMessage])
+async def chat_history(request: Request, conversation_id: str = "default", limit: int = Query(100, ge=1, le=1000)):
+    return O(request).db.chat_history(conversation_id, limit)
+
+
+# ------------------------------------------------------------------ models & usage
+
+@app.get("/api/models", response_model=list[ModelInfo])
+async def models(request: Request):
+    return await merged_models(O(request))
+
+
+@app.get("/api/usage/claude", response_model=ClaudeUsageSnapshot)
+async def usage_claude(request: Request):
+    return await O(request).claude_snapshot()
+
+
+@app.get("/api/usage/summary")
+async def usage_summary_route(request: Request, days: float = Query(1.0, gt=0, le=365)) -> dict[str, Any]:
+    return usage_summary(O(request), days)
+
+
+@app.post("/api/usage", response_model=UsageRecord)
+async def record_usage(rec: UsageRecord, request: Request):
+    """Not in CONTRACTS.md: lets out-of-process tools report usage. Same path as usage_sink."""
+    await O(request).usage_sink(rec)
+    return rec
+
+
+# ------------------------------------------------------------------ activity
+
+@app.get("/api/activity", response_model=list[Event])
+async def activity(
+    request: Request, limit: int = Query(50, ge=1, le=1000), project_id: str | None = None, include_output: int = 0,
+):
+    return O(request).db.list_events(limit=limit, project_id=project_id, include_output=bool(include_output))
+
+
+# ------------------------------------------------------------------ websocket
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket):
+    orch: Orchestrator = websocket.app.state.orch
+    await websocket.accept()
+    queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=5000)
+
+    async def enqueue(e: Event) -> None:
+        try:
+            queue.put_nowait(e)
+        except asyncio.QueueFull:
+            pass  # slow client: drop rather than grow unbounded
+
+    unsubscribe = orch.bus.subscribe(enqueue)
+    try:
+        projects = await orch.build_projects()
+        snap = await orch.claude_snapshot()
+        await websocket.send_json({
+            "type": "hello",
+            "data": {
+                "projects": [p.model_dump(mode="json") for p in projects],
+                "agents": [a.model_dump(mode="json") for a in orch.list_agents()],
+                "usage": snap.model_dump(mode="json"),
+                "components": orch.components,
+            },
+        })
+
+        async def sender() -> None:
+            while True:
+                e = await queue.get()
+                await websocket.send_text(e.model_dump_json())
+
+        async def receiver() -> None:
+            while True:
+                msg = await websocket.receive_json()
+                if isinstance(msg, dict) and msg.get("type") == "agent.input" and msg.get("agent_id"):
+                    try:
+                        await orch.agent_manager.send_input(msg["agent_id"], str(msg.get("text", "")))
+                    except Exception as exc:
+                        await websocket.send_json({"type": "error", "data": {"message": str(exc)}})
+                elif isinstance(msg, dict) and msg.get("type") == "ping":
+                    await websocket.send_json({"type": "pong", "data": {}})
+
+        tasks = [asyncio.create_task(sender()), asyncio.create_task(receiver())]
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for t in pending:
+            t.cancel()
+        for t in done:
+            exc = t.exception()
+            if exc and not isinstance(exc, WebSocketDisconnect):
+                log.debug("ws closed: %r", exc)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        unsubscribe()

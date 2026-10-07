@@ -1,0 +1,263 @@
+"""Shared TanayOS domain models. Mirrored in packages/types/src/index.ts — keep both in sync."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex[:8]}"
+
+
+class ProjectStatus(str, Enum):
+    ACTIVE = "ACTIVE"
+    PAUSED = "PAUSED"
+    BLOCKED = "BLOCKED"
+    COMPLETE = "COMPLETE"
+    ARCHIVED = "ARCHIVED"
+
+
+class AgentStatus(str, Enum):
+    QUEUED = "QUEUED"
+    STARTING = "STARTING"
+    RUNNING = "RUNNING"
+    WAITING = "WAITING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    STOPPED = "STOPPED"
+
+
+class TaskStatus(str, Enum):
+    TODO = "TODO"
+    IN_PROGRESS = "IN_PROGRESS"
+    BLOCKED = "BLOCKED"
+    WAITING = "WAITING"
+    DONE = "DONE"
+    FAILED = "FAILED"
+
+
+class Risk(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+# ---------- Project config (projects/*.yaml) ----------
+
+class CommandConfig(BaseModel):
+    command: str
+    port: int | None = None
+
+
+class ProjectConfig(BaseModel):
+    id: str
+    name: str
+    path: str  # absolute or ~-prefixed
+    repository: str | None = None
+    default_agent: str = "claude-code"
+    aliases: list[str] = []  # extra words the router should match ("evo", "sim")
+    description: str = ""
+    development: CommandConfig | None = None
+    testing: CommandConfig | None = None
+    build: CommandConfig | None = None
+    staging_url: str | None = None
+    skills: list[str] = []
+    color: str | None = None  # hex accent for the UI node
+
+
+# ---------- Runtime entities (SQLite) ----------
+
+class GitStatus(BaseModel):
+    is_repo: bool = True
+    branch: str | None = None
+    changed_files: int = 0
+    ahead: int = 0
+    behind: int = 0
+    last_commit: str | None = None
+
+
+class Project(BaseModel):
+    id: str
+    name: str
+    path: str
+    status: ProjectStatus = ProjectStatus.ACTIVE
+    description: str = ""
+    aliases: list[str] = []
+    skills: list[str] = []
+    color: str | None = None
+    staging_url: str | None = None
+    last_activity: datetime | None = None
+    # derived by the orchestrator on read:
+    active_agents: int = 0
+    active_tasks: int = 0
+    git: GitStatus | None = None
+
+
+class Task(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("task"))
+    project_id: str | None = None
+    title: str
+    description: str = ""
+    status: TaskStatus = TaskStatus.TODO
+    priority: int = 2  # 1 high, 2 normal, 3 low
+    assigned_agent: str | None = None
+    created_at: datetime = Field(default_factory=now)
+    completed_at: datetime | None = None
+    related_files: list[str] = []
+
+
+class Agent(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("agent"))
+    type: Literal["claude_code", "shell"] = "claude_code"
+    project_id: str | None = None
+    task_id: str | None = None
+    model: str | None = None
+    process_id: int | None = None
+    working_directory: str
+    status: AgentStatus = AgentStatus.QUEUED
+    task: str = ""  # the prompt / goal
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    git_branch: str | None = None
+    worktree_path: str | None = None
+    exit_code: int | None = None
+    summary: str | None = None  # final result text when available
+
+
+# ---------- Router ----------
+
+Intent = Literal[
+    "coding_task",       # -> Claude Code
+    "system_query",      # what's running / agents / tasks -> deterministic state, no LLM
+    "usage_query",       # claude / model usage -> deterministic
+    "command",           # start/stop/open things -> deterministic
+    "simple_question",   # local model answers (with project context)
+    "general_question",  # world knowledge / homework -> Gemini API, fall back to local
+    "image_question",    # has an image -> vision chain
+    "file_organization",
+    "research",
+]
+
+
+class RouterDecision(BaseModel):
+    project: str | None = None
+    intent: Intent
+    requires_coding_agent: bool = False
+    agent: Literal["claude_code", "local", "external", "system"] = "local"
+    risk: Risk = Risk.LOW
+    skills: list[str] = []
+    tools: list[str] = []
+    task_title: str | None = None  # short title if a Task should be created
+    confidence: float = 0.5
+    reason: str = ""  # one line, shown in the UI
+    decided_by: Literal["rules", "llm", "fallback"] = "rules"
+
+
+# ---------- Chat ----------
+
+class ChatAttachment(BaseModel):
+    kind: Literal["image"] = "image"
+    mime: str = "image/png"
+    data_b64: str
+
+
+class ChatRequest(BaseModel):
+    message: str
+    attachments: list[ChatAttachment] = []
+    conversation_id: str = "default"
+
+
+class ChatMessage(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("msg"))
+    conversation_id: str = "default"
+    role: Literal["user", "assistant", "system"]
+    content: str
+    created_at: datetime = Field(default_factory=now)
+    route: RouterDecision | None = None
+    provider: str | None = None  # "ollama:qwen3:8b" | "gemini:<model>" | "system" | "claude_code"
+    agent_id: str | None = None  # set if this message launched an agent
+    handoff_url: str | None = None  # e.g. "https://chatgpt.com/" when we hand off to ChatGPT
+
+
+# ---------- Usage ----------
+
+class UsageRecord(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("use"))
+    provider: str  # ollama | gemini | claude_code
+    model: str
+    kind: str = "chat"  # chat | classify | vision | agent
+    project_id: str | None = None
+    task_id: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float | None = None
+    latency_ms: int | None = None
+    created_at: datetime = Field(default_factory=now)
+
+
+UsageLevel = Literal["ok", "warn", "high", "critical"]
+
+
+class ClaudeUsageWindow(BaseModel):
+    window: Literal["5h", "7d"]
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_creation_tokens: int
+    messages: int
+    weighted_tokens: int  # input + output + cache_creation (cache reads excluded)
+    limit: int  # configured threshold
+    percent: float
+    level: UsageLevel
+    resets_at: datetime | None = None
+
+
+class ClaudeUsageSnapshot(BaseModel):
+    computed_at: datetime = Field(default_factory=now)
+    windows: list[ClaudeUsageWindow]
+    by_project: dict[str, int] = {}  # weighted tokens in the 5h window, keyed by project id or cwd
+    active_sessions: int = 0
+
+
+class ModelInfo(BaseModel):
+    provider: str
+    name: str
+    size_bytes: int | None = None
+    loaded: bool = False
+    available: bool = True
+    requests_today: int = 0
+    tokens_today: int = 0
+    quota_used_today: int | None = None  # e.g. gemini daily requests
+    quota_limit: int | None = None
+
+
+# ---------- Events ----------
+
+EventType = Literal[
+    "project.created", "project.updated",
+    "task.created", "task.started", "task.updated", "task.completed", "task.failed",
+    "agent.started", "agent.status", "agent.output", "agent.completed", "agent.failed",
+    "model.request", "model.response",
+    "chat.message",
+    "usage.claude", "usage.warning",
+    "git.commit", "git.branch.created",
+    "server.started", "server.stopped",
+]
+
+
+class Event(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("evt"))
+    type: EventType
+    ts: datetime = Field(default_factory=now)
+    project_id: str | None = None
+    agent_id: str | None = None
+    task_id: str | None = None
+    data: dict[str, Any] = {}

@@ -1,0 +1,13 @@
+# Generic skill — no project commands. Handy read-only git commands valid on git 2.15.
+dev: null
+test: null
+build: null
+lint: null
+git_version: "2.15.0"   # /usr/local/bin/git; /usr/bin/git is Apple 2.39
+inspect:
+  current_branch: git rev-parse --abbrev-ref HEAD
+  repo_root: git rev-parse --show-toplevel
+  status: git status --short
+  recent: git log --oneline -15
+  worktrees: git worktree list
+  staged: git diff --cached --stat

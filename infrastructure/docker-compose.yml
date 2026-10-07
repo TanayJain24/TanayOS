@@ -1,0 +1,13 @@
+# Optional. Neo4j is deferred (Phase 4); SQLite holds relationships for now.
+# Start with: docker compose -f infrastructure/docker-compose.yml --profile graph up -d
+services:
+  neo4j:
+    profiles: [graph]
+    image: neo4j:5
+    ports: ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687"]
+    environment:
+      NEO4J_AUTH: neo4j/tanayos-local
+      NEO4J_server_memory_heap_max__size: 512m
+    volumes: [neo4j-data:/data]
+volumes:
+  neo4j-data:

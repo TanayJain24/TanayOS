@@ -1,0 +1,74 @@
+"use client";
+
+import Link from "next/link";
+import { motion } from "framer-motion";
+import { ArrowRight, ExternalLink } from "lucide-react";
+import { toast } from "sonner";
+import type { ChatMessage } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { Markdown } from "./markdown";
+import { RouteChip } from "./route-chip";
+
+async function handoff(url: string, prompt: string) {
+  try {
+    await navigator.clipboard.writeText(prompt);
+    toast.success("Prompt copied", { description: "Paste it into ChatGPT (attach your image there)." });
+  } catch {
+    toast.message("Couldn't copy automatically", { description: "Copy your prompt manually." });
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export function MessageItem({ message: m, prompt, compact }: { message: ChatMessage; prompt?: string; compact?: boolean }) {
+  if (m.role === "user") {
+    return (
+      <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex justify-end">
+        <div
+          className={cn(
+            "max-w-[85%] rounded-2xl rounded-br-md border border-white/[0.08] bg-white/[0.06] px-3.5 py-2 text-sm whitespace-pre-wrap text-white/90",
+            m.id.startsWith("local_") && "opacity-70",
+          )}
+        >
+          {m.content}
+        </div>
+      </motion.div>
+    );
+  }
+
+  if (m.role === "system") {
+    return (
+      <div className="rounded-lg border border-[#f87171]/20 bg-[#f87171]/[0.06] px-3 py-2 font-mono text-xs text-[#fca5a5]">{m.content}</div>
+    );
+  }
+
+  return (
+    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex gap-3">
+      <div className="mt-1.5 size-1.5 shrink-0 rounded-full bg-[#7c9cff] shadow-[0_0_8px_#7c9cff]" />
+      <div className="min-w-0 flex-1">
+        <div className={cn("min-w-0 text-sm leading-relaxed text-white/80", compact && "text-[13px]")}>
+          <Markdown text={m.content} />
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <RouteChip message={m} />
+          {m.agent_id && (
+            <Link
+              href={`/agents/${m.agent_id}`}
+              className="inline-flex items-center gap-1 rounded-md border border-[#4ade80]/25 bg-[#4ade80]/[0.07] px-2 py-0.5 text-[11px] text-[#86efac] transition-colors hover:bg-[#4ade80]/15"
+            >
+              View agent <ArrowRight className="size-3" />
+            </Link>
+          )}
+          {m.handoff_url && (
+            <button
+              type="button"
+              onClick={() => handoff(m.handoff_url!, prompt ?? "")}
+              className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.05] px-2 py-0.5 text-[11px] text-white/80 transition-colors hover:bg-white/10"
+            >
+              Open in ChatGPT <ExternalLink className="size-3" />
+            </button>
+          )}
+        </div>
+      </div>
+    </motion.div>
+  );
+}

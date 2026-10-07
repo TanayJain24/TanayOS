@@ -1,0 +1,5 @@
+# Rule skill for the file-organization agent — no project commands.
+dev: null
+test: null
+build: null
+lint: null
