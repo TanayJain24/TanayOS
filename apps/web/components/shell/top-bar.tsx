@@ -10,6 +10,7 @@ import { AgentProgressView } from "@/components/agents/agent-progress";
 import { Dot } from "@/components/common/status";
 import { UsagePill } from "./usage-pill";
 import { ConnectionBadge } from "./connection-badge";
+import { OfflineBanner } from "./offline-banner";
 import { TaskDonePill } from "./task-done";
 import { Logo } from "./logo";
 import { useAttentionCount } from "./project-rail";
@@ -110,6 +111,7 @@ export function TopBar() {
   const set = useStore((s) => s.set);
   return (
     <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#07080b]/75 backdrop-blur-md">
+      <OfflineBanner />
       <div className="flex h-14 items-center gap-2 px-3 sm:gap-3 sm:px-5">
         {/* narrow screens: the sidebar is a slide-over */}
         <button

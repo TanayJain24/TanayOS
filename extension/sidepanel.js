@@ -1,6 +1,6 @@
 // TanayOS Verify — side panel. Shows the ship report for the project the active tab belongs to,
 // lets the user mark each fix ✓ Fixed / ✗ Needs work, and sends the ✗ items back to Claude.
-import { api, UI, WS_URL, shipFromEvent, verdictOf, reviewOf, projectUiUrl, pageOrigin } from "./lib/api.js";
+import { api, UI, WS_URL, shipFromEvent, verdictOf, reviewOf, projectUiUrl, pageOrigin, originAndPath } from "./lib/api.js";
 
 const params = new URLSearchParams(location.search);
 const MOCK = params.get("mock");
@@ -30,8 +30,11 @@ function realBackend() {
     },
     project: (pid) => api(`/projects/${encodeURIComponent(pid)}`),
     // Is the tab's site actually serving? (never starts anything) / start it if it's down
-    siteStatus: (pid, url) => api(`/projects/${encodeURIComponent(pid)}/dev-server/status?url=${encodeURIComponent(url)}`, { timeout: 10000 }),
-    ensureSite: (pid, url) => api(`/projects/${encodeURIComponent(pid)}/dev-server/ensure`, { method: "POST", body: { url }, timeout: 20000 }),
+    // only called for tabs already matched to a project's local site; sends origin + path, never the query / hash
+    siteStatus: (pid, url) =>
+      api(`/projects/${encodeURIComponent(pid)}/dev-server/status?url=${encodeURIComponent(originAndPath(url) || "")}`, { timeout: 10000 }),
+    ensureSite: (pid, url) =>
+      api(`/projects/${encodeURIComponent(pid)}/dev-server/ensure`, { method: "POST", body: { url: originAndPath(url) }, timeout: 20000 }),
     reloadTab: (tabId) => chrome.tabs.reload(tabId),
     verdict: (pid, body) => api(`/projects/${encodeURIComponent(pid)}/ship/report/verdict`, { method: "POST", body }),
     sendBack: (pid, body) => api(`/projects/${encodeURIComponent(pid)}/ship/send-back`, { method: "POST", body, timeout: 20000 }),
@@ -89,6 +92,10 @@ function realBackend() {
     },
     notifyShip(ship) {
       chrome.runtime.sendMessage({ type: "ship-update", ship }).catch(() => {});
+    },
+    /** Project links / staging URLs may have changed: the service worker refetches GET /review/origins. */
+    notifyOriginsStale() {
+      chrome.runtime.sendMessage({ type: "origins-stale" }).catch(() => {});
     },
   };
 }
@@ -975,6 +982,11 @@ function onEvent(ev) {
     const ships = ev.data && ev.data.ship;
     if (S.projectId && ships && ships[S.projectId]) applyShip(ships[S.projectId]);
     if (S.view === "offline" || S.view === "loading") rematch(true);
+    return;
+  }
+  if (ev.type === "project.updated" || ev.type === "project.created") {
+    if (backend.notifyOriginsStale) backend.notifyOriginsStale();
+    if (S.view === "nomatch") scheduleRematch(true);
     return;
   }
   if (ev.type === "ship.updated") {

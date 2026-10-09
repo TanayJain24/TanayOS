@@ -1,8 +1,10 @@
 "use client";
 
-// User actions. Each one talks to the orchestrator in live mode and degrades to
-// mock behaviour when the backend is offline.
+// User actions. Each one talks to the orchestrator. Mock behaviour is used only when mock (demo) mode was
+// explicitly enabled (?mock=1 / NEXT_PUBLIC_TANAYOS_MOCK=1) — when the backend is offline actions fail
+// honestly instead of faking a response.
 
+import { toast } from "sonner";
 import { api, ApiError, type ProjectDetail, type QueuedStart } from "./api";
 import {
   emitMockEvent,
@@ -27,7 +29,8 @@ import { openSite } from "./launch";
 import type { Agent, AttentionKind, ChatAttachment, ChatMessage, ProjectAttention, ReviewVerdict, SendBackResult, ShipState } from "./types";
 
 const get = () => useStore.getState();
-const isLive = () => get().mode === "live";
+/** True unless mock mode was explicitly enabled: offline / connecting still hit the real API (and fail). */
+const isLive = () => get().mode !== "mock";
 
 /* ------------------------------ conversations ------------------------------ */
 
@@ -114,6 +117,10 @@ async function ensureConversation(firstMessage: string): Promise<string> {
 }
 
 export async function sendChat(message: string, attachments: ChatAttachment[] = []): Promise<ChatMessage | null> {
+  if (get().mode === "offline") {
+    toast.error("TanayOS backend is offline", { description: "Message not sent. Start it with scripts/dev.sh — the UI reconnects automatically." });
+    return null;
+  }
   const now = Date.now();
   const conversationId = await ensureConversation(message || "[image]");
   get().addChat({

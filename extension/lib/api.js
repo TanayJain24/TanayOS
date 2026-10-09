@@ -56,10 +56,55 @@ export function pageOrigin(url) {
   }
 }
 
-/** GET /api/review/match → {project_id, project_name, ship} or null (404). Throws when offline. */
-export async function matchUrl(url) {
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"]);
+
+/**
+ * scheme://host[:port] of an http(s) page, normalized like the server does (localhost == 127.0.0.1, default
+ * ports dropped, lowercase host). Never includes a path, query or hash. null for non-web pages.
+ */
+export function normOrigin(url) {
   try {
-    return await api("/review/match?url=" + encodeURIComponent(url));
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    const host = LOCAL_HOSTS.has(u.hostname.toLowerCase()) ? "localhost" : u.hostname.toLowerCase().replace(/\.$/, "");
+    return `${u.protocol}//${host}${u.port ? ":" + u.port : ""}`;
+  } catch {
+    return null;
+  }
+}
+
+/** origin + path of a page (no query / hash): what dev-server status/ensure need, nothing more. */
+export function originAndPath(url) {
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return null;
+  }
+}
+
+/** GET /api/review/origins → Map(origin → [project_id]). Older servers without it (404) → empty map. Throws when offline. */
+export async function fetchOrigins() {
+  let data;
+  try {
+    data = await api("/review/origins");
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return new Map();
+    throw e;
+  }
+  const map = new Map();
+  for (const it of (data && data.origins) || []) {
+    const o = normOrigin(it.origin);
+    if (!o) continue;
+    map.set(o, [...(map.get(o) || []), it.project_id]);
+  }
+  return map;
+}
+
+/** GET /api/review/match?origin=… → {project_id, project_name, ship} or null (404). Sends only the origin. Throws when offline. */
+export async function matchOriginApi(origin) {
+  try {
+    return await api("/review/match?origin=" + encodeURIComponent(origin));
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return null;
     throw e;

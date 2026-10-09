@@ -14,8 +14,10 @@ export function ConnectionBadge() {
     mode === "connecting"
       ? { label: "connecting", color: "#93c5fd", tip: "Reaching the orchestrator…" }
       : mode === "mock"
-        ? { label: "offline · mock data", color: "#facc15", tip: "Orchestrator unreachable. Showing mock data; retrying every 15s." }
-        : { label: "live · ws reconnecting", color: "#fb923c", tip: "REST is up but the WebSocket dropped. Reconnecting…" };
+        ? { label: "mock data", color: "#facc15", tip: "Demo mode (?mock=1 / NEXT_PUBLIC_TANAYOS_MOCK=1). Nothing here is real; open with ?mock=0 to turn it off." }
+        : mode === "offline"
+          ? { label: "backend offline", color: "#f87171", tip: "Orchestrator unreachable. Reconnecting automatically; data shown is stale." }
+          : { label: "live · ws reconnecting", color: "#fb923c", tip: "REST is up but the WebSocket dropped. Reconnecting…" };
 
   return (
     <Tooltip>

@@ -1,9 +1,14 @@
 // TanayOS Verify — service worker.
 // - Clicking the toolbar icon opens the side panel (one global panel per window, so it stays open across tabs).
-// - Watches the active tab's URL (never its contents), asks TanayOS whether it's a project page, and badges the icon.
+// - Watches the active tab's URL (never its contents) and badges the icon when it's a project page. Privacy: tabs
+//   are matched LOCALLY against GET /api/review/origins (refreshed every 60s and on ship/project updates); TanayOS is
+//   only asked about tabs whose origin is in that list, and then only with the origin — never a path or query.
+//   Any other tab (Gemini, Overleaf, OAuth redirects, …) causes no request at all.
 // - Handles "Verify on staging" clicks relayed from the TanayOS web UI (content/tanayos-bridge.js).
-import { api, matchUrl, pageOrigin, reviewOf, ApiError } from "./lib/api.js";
+import { api, fetchOrigins, matchOriginApi, normOrigin, pageOrigin, reviewOf, ApiError } from "./lib/api.js";
 
+const ORIGINS_MS = 60_000; // refresh the known-origins list at least this often
+const ORIGINS_MIN_MS = 2_000; // ... but never more than once per 2s, even when asked for a fresh one
 const CACHE_MS = 30_000; // per-origin match cache
 const OFFLINE_CACHE_MS = 5_000;
 const DEBOUNCE_MS = 250;
@@ -16,17 +21,55 @@ chrome.runtime.onInstalled.addListener(() => {
 
 // ------------------------------------------------------------------ match cache
 
+/** Known review origins: {at, offline, stale, map: Map(origin → [project_id]) | null}. */
+let origins = { at: 0, offline: false, stale: true, map: null };
+let originsInflight = null;
+
+async function knownOrigins({ fresh = false } = {}) {
+  const age = Date.now() - origins.at;
+  const ttl = fresh || origins.stale ? ORIGINS_MIN_MS : origins.offline ? OFFLINE_CACHE_MS : ORIGINS_MS;
+  if (origins.at && age < ttl) return origins;
+  if (!originsInflight) {
+    originsInflight = (async () => {
+      try {
+        origins = { at: Date.now(), offline: false, stale: false, map: await fetchOrigins() };
+      } catch (e) {
+        const offline = !(e instanceof ApiError);
+        origins = { at: Date.now(), offline, stale: false, map: offline ? null : new Map() };
+      } finally {
+        originsInflight = null;
+      }
+      return origins;
+    })();
+  }
+  return originsInflight;
+}
+
+/** Links / staging URLs may have changed: refetch on next use (at most every ORIGINS_MIN_MS). */
+function originsStale() {
+  origins = { ...origins, stale: true };
+}
+
+// light poll while the service worker is alive (it's also refreshed lazily on tab events after ORIGINS_MS)
+setInterval(() => void knownOrigins().catch(() => {}), ORIGINS_MS);
+
 /** origin -> {at, offline, result: {project_id, project_name, ship} | null} */
 const cache = new Map();
 
 async function matchOrigin(url, { fresh = false } = {}) {
-  const origin = pageOrigin(url);
+  const origin = normOrigin(url);
   if (!origin) return { offline: false, result: null };
+  const known = await knownOrigins({ fresh });
+  if (known.offline) return { at: Date.now(), offline: true, result: null };
+  if (!known.map || !known.map.has(origin)) {
+    cache.delete(origin);
+    return { at: Date.now(), offline: false, result: null }; // not a TanayOS origin: no request at all
+  }
   const hit = cache.get(origin);
   if (!fresh && hit && Date.now() - hit.at < (hit.offline ? OFFLINE_CACHE_MS : CACHE_MS)) return hit;
   let entry;
   try {
-    entry = { at: Date.now(), offline: false, result: await matchUrl(url) };
+    entry = { at: Date.now(), offline: false, result: await matchOriginApi(origin) };
   } catch (e) {
     entry = { at: Date.now(), offline: !(e instanceof ApiError), result: null, error: String(e.message || e) };
   }
@@ -149,7 +192,7 @@ async function refreshAllTabs(projectId) {
   const tabs = await chrome.tabs.query({});
   for (const t of tabs) {
     if (!t.url || !pageOrigin(t.url)) continue;
-    const hit = cache.get(pageOrigin(t.url));
+    const hit = cache.get(normOrigin(t.url));
     const pid = await pinnedProject(t.id);
     if ((hit && hit.result && hit.result.project_id === projectId) || pid === projectId) {
       const entry = await resolve(t.id, t.url);
@@ -225,7 +268,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     resolve(msg.tabId, msg.url, { fresh: !!msg.fresh }).then(sendResponse);
     return true;
   }
+  if (msg.type === "origins-stale") {
+    // the panel saw ship.updated / project.updated: links / staging URLs may have changed
+    originsStale();
+    return;
+  }
   if (msg.type === "ship-update" && msg.ship && msg.ship.project_id) {
+    originsStale(); // a push may have added a link origin
     // Live update from the panel's WebSocket: patch cached matches, re-badge affected tabs.
     for (const entry of cache.values()) {
       if (entry.result && entry.result.project_id === msg.ship.project_id) entry.result.ship = msg.ship;
@@ -235,6 +284,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "invalidate") {
     cache.clear();
+    originsStale();
     return;
   }
 });

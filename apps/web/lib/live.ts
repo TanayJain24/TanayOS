@@ -1,11 +1,12 @@
 "use client";
 
 // Connection manager: probe the orchestrator, hydrate via REST, stream via WebSocket.
-// If the backend is unreachable, hydrate with mock data and run a small simulator,
-// probing periodically so we switch to live as soon as the backend comes up.
+// If the backend is unreachable we go "offline": the last real data stays on screen (marked stale),
+// nothing is faked, and we reconnect with a short backoff (≤5s), re-hydrating everything when it's back.
+// Mock data is a demo mode that is only ever used on explicit opt-in (see mockEnabled()).
 
 import { api } from "./api";
-import { RECONNECT_PROBE_MS, WS_URL } from "./config";
+import { WS_URL, mockEnabled, reconnectDelay } from "./config";
 import {
   MOCK_CHECK_OUTPUT,
   type MockScenario,
@@ -30,10 +31,13 @@ import { applyEvent, isAgentActive, useStore } from "./store";
 import type { Agent, AgentProgress, ChatMessage, Conversation, HelloMessage, Project, ShipConfig, ShipState, ShipStep, TanayEvent } from "./types";
 
 let ws: WebSocket | null = null;
-let probeTimer: ReturnType<typeof setInterval> | null = null;
 let simTimer: ReturnType<typeof setInterval> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+/** WebSocket reconnect attempts while live. */
 let reconnectAttempts = 0;
+/** Consecutive failed attempts to reach the backend while offline. */
+let offlineAttempts = 0;
+let connecting = false;
 let started = 0;
 const refreshTimers: Partial<Record<"projects" | "agents" | "tasks", ReturnType<typeof setTimeout>>> = {};
 
@@ -49,28 +53,72 @@ export function startConnection(): () => void {
 }
 
 function teardown() {
-  ws?.close();
+  const sock = ws;
   ws = null;
-  if (probeTimer) clearInterval(probeTimer);
+  sock?.close();
   if (simTimer) clearInterval(simTimer);
   if (reconnectTimer) clearTimeout(reconnectTimer);
-  probeTimer = simTimer = reconnectTimer = null;
+  simTimer = reconnectTimer = null;
 }
 
 async function boot() {
+  if (mockEnabled()) {
+    goMock();
+    return;
+  }
+  await connect();
+}
+
+/** One attempt to reach the backend: live on success, offline (with a scheduled retry) on failure. */
+async function connect() {
+  if (connecting || started === 0) return;
+  connecting = true;
   try {
     const health = await api.health();
     get().set({ health });
     await goLive();
   } catch {
-    goMock();
+    goOffline();
+  } finally {
+    connecting = false;
   }
+}
+
+/** Backend unreachable: keep the last real data, mark it stale, retry with backoff (1s, 2s, 4s, 5s, 5s…). */
+function goOffline() {
+  if (started === 0 || get().mode === "mock") return;
+  const sock = ws;
+  ws = null;
+  sock?.close();
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  offlineAttempts++;
+  const delay = reconnectDelay(offlineAttempts);
+  const wasLive = get().mode === "live";
+  get().set({
+    mode: "offline",
+    wsConnected: false,
+    chatPending: false,
+    retryAt: Date.now() + delay,
+    ...(wasLive ? { lastLiveAt: Date.now() } : {}),
+  });
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void connect();
+  }, delay);
+}
+
+/** "Retry now" from the offline banner. */
+export function retryNow() {
+  if (get().mode !== "offline") return;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  offlineAttempts = 0;
+  get().set({ retryAt: null });
+  void connect();
 }
 
 async function goLive() {
   stopSim();
-  if (probeTimer) clearInterval(probeTimer);
-  probeTimer = null;
 
   const [projects, agents, tasks, usage, activity, conversations, models] = await Promise.allSettled([
     api.projects(),
@@ -86,7 +134,7 @@ async function goLive() {
   const val = <T,>(r: PromiseSettledResult<T>, fallback: T) => (r.status === "fulfilled" ? r.value : fallback);
   const convs = sortConversations(val(conversations, []));
   // Older server without /conversations: everything lives in "default".
-  const remembered = lastConversation();
+  const remembered = get().activeConversation ?? lastConversation();
   const active =
     conversations.status === "rejected"
       ? "default"
@@ -94,8 +142,12 @@ async function goLive() {
         ? remembered
         : (convs[0]?.id ?? null);
   const chat = active ? await api.chatHistory(active).catch(() => [] as ChatMessage[]) : [];
+  offlineAttempts = 0;
+  reconnectAttempts = 0;
   get().set({
     mode: "live",
+    retryAt: null,
+    lastLiveAt: Date.now(),
     projects: projects.value,
     agents: val(agents, []),
     tasks: val(tasks, []),
@@ -126,7 +178,9 @@ async function hydrateShips(projects: Project[]) {
 }
 
 function openSocket() {
-  ws?.close();
+  const old = ws;
+  ws = null;
+  old?.close();
   const sock = new WebSocket(WS_URL);
   ws = sock;
   sock.onopen = () => {
@@ -157,17 +211,24 @@ function openSocket() {
   };
 }
 
+/** The socket dropped while live: reopen it if the API still answers, otherwise go offline. */
 function scheduleReconnect() {
   reconnectAttempts++;
-  const delay = Math.min(10_000, 500 * 2 ** reconnectAttempts);
+  const delay = Math.min(5_000, 500 * 2 ** (reconnectAttempts - 1));
+  if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
     try {
       await api.health();
+    } catch {
+      goOffline();
+      return;
+    }
+    try {
       if (reconnectAttempts > 1) await goLive(); // resync after a real outage
       else openSocket();
     } catch {
-      if (reconnectAttempts >= 3) goMock();
-      else scheduleReconnect();
+      goOffline();
     }
   }, delay);
 }
@@ -284,6 +345,7 @@ const scripts = new Map<string, { lines: string[]; pos: number; seq: number }>()
 /** agent id → scripted run (plan, subagents, report) */
 const scenarios = new Map<string, MockScenario>();
 
+/** Demo data. Only reached when mock mode was explicitly enabled (?mock=1 or NEXT_PUBLIC_TANAYOS_MOCK=1). */
 function goMock() {
   if (get().mode === "mock") return;
   reconnectAttempts = 0;
@@ -318,17 +380,6 @@ function goMock() {
   }
   startSim();
   for (const a of agents) if (scenarios.has(a.id)) runScenario(a);
-  if (!probeTimer) {
-    probeTimer = setInterval(async () => {
-      try {
-        const health = await api.health();
-        get().set({ health });
-        await goLive();
-      } catch {
-        /* still offline */
-      }
-    }, RECONNECT_PROBE_MS);
-  }
 }
 
 function seedOutput(a: Agent) {

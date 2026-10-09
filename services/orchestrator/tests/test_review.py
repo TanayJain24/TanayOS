@@ -138,6 +138,21 @@ def test_verdicts_review_match_and_send_back(ship_env, monkeypatch):
         assert r.status_code == 404 and "detail" in r.json()
         assert c.get("/api/review/match", params={"url": "chrome://newtab"}).status_code == 404
         assert c.get("/api/review/match").status_code == 422
+        # preferred: origin only (the extension never sends paths / queries)
+        assert c.get("/api/review/match", params={"origin": f"http://localhost:{port}"}).json()["project_id"] == "shipdemo"
+        assert c.get("/api/review/match", params={"origin": "https://staging.example.com"}).json()[
+            "project_id"] == "shipdemo"
+        r = c.get("/api/review/match", params={"url": "https://nope.example.com/secret?state=abc"})
+        assert r.status_code == 404 and "state=abc" not in r.text and "secret" not in r.text
+
+        # ---- review/origins: normalized list the extension matches against locally
+        o = c.get("/api/review/origins")
+        assert o.status_code == 200
+        origins = {(x["origin"], x["project_id"]) for x in o.json()["origins"]}
+        assert ("https://staging.example.com", "shipdemo") in origins
+        assert ("https://shipdemo-git-staging.vercel.app", "shipdemo") in origins
+        assert (f"http://localhost:{port}", "shipdemo") in origins  # 127.0.0.1 local_url -> localhost
+        assert all("?" not in x["origin"] and x["origin"].count("/") == 2 for x in o.json()["origins"])
 
         # ---- verdicts
         r = _verdict(c, "fixed", 0, "fixed", "works")

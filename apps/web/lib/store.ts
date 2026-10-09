@@ -20,7 +20,11 @@ import type {
   TanayEvent,
 } from "./types";
 
-export type ConnectionMode = "connecting" | "live" | "mock";
+/**
+ * connecting: first probe in flight · live: talking to the orchestrator · offline: orchestrator unreachable
+ * (last real data stays on screen, marked stale; reconnecting with backoff) · mock: demo data, explicit opt-in only.
+ */
+export type ConnectionMode = "connecting" | "live" | "offline" | "mock";
 
 export interface OutputBuffer {
   /** chunks ordered by seq */
@@ -38,6 +42,10 @@ const MAX_OUTPUT_ITEMS = 5000;
 interface State {
   mode: ConnectionMode;
   wsConnected: boolean;
+  /** offline: when the next reconnect attempt fires (ms epoch). */
+  retryAt: number | null;
+  /** offline: when the backend was last seen (ms epoch), null if never this session. */
+  lastLiveAt: number | null;
   health: Health | null;
   projects: Project[];
   agents: Agent[];
@@ -130,6 +138,8 @@ export function chatTitle(text: string): string {
 export const useStore = create<State>((set) => ({
   mode: "connecting",
   wsConnected: false,
+  retryAt: null,
+  lastLiveAt: null,
   health: null,
   projects: [],
   agents: [],

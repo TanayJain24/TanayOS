@@ -11,6 +11,7 @@ import { acceptMention, mentionAt, mentionedProjects, rankMentions, removeMentio
 import { useStore } from "@/lib/store";
 import type { ChatAttachment } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useRailItems } from "@/components/shell/project-rail";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -38,6 +39,9 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
   const [images, setImages] = useState<Pending[]>([]);
   const [dragging, setDragging] = useState(false);
   const pending = useStore((s) => s.chatPending);
+  // offline: keep typing, but never send (no fake replies); "connecting" resolves within ~1.5s
+  const connMode = useStore((s) => s.mode);
+  const offline = connMode === "offline" || connMode === "connecting";
   const fileRef = useRef<HTMLInputElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const listId = useId();
@@ -124,7 +128,7 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
 
   const submit = async () => {
     const message = text.trim();
-    if ((!message && !images.length) || pending) return;
+    if ((!message && !images.length) || pending || offline) return;
     const attachments: ChatAttachment[] = images.map(({ kind, mime, data_b64 }) => ({ kind, mime, data_b64 }));
     setText("");
     setImages([]);
@@ -362,15 +366,20 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
             hero ? "text-[15px]" : "text-sm",
           )}
         />
-        <button
-          type="button"
-          onClick={() => void submit()}
-          disabled={pending || (!text.trim() && !images.length)}
-          className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white text-black transition-all hover:bg-white/90 disabled:bg-white/10 disabled:text-white/30"
-          aria-label="Send"
-        >
-          <ArrowUp className="size-4" />
-        </button>
+        <Tooltip>
+          <TooltipTrigger render={<span className="shrink-0" />} tabIndex={offline ? 0 : -1}>
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={offline || pending || (!text.trim() && !images.length)}
+              className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white text-black transition-all hover:bg-white/90 disabled:bg-white/10 disabled:text-white/30"
+              aria-label={offline ? "Send (backend offline)" : "Send"}
+            >
+              <ArrowUp className="size-4" />
+            </button>
+          </TooltipTrigger>
+          {offline && <TooltipContent side="top">{connMode === "offline" ? "backend offline" : "connecting to backend…"}</TooltipContent>}
+        </Tooltip>
       </div>
     </div>
   );

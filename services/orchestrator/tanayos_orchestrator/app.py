@@ -28,7 +28,15 @@ from tanayos_core.models import (
 )
 
 from . import fallbacks
-from .app_helpers import merged_models, resolve_launch, review_match_project, usage_summary
+from .app_helpers import (
+    merged_models,
+    normalize_origin,
+    origin_str,
+    resolve_launch,
+    review_match_project,
+    review_origins_list,
+    usage_summary,
+)
 from .chat import ChatService
 from .settings import load_settings
 from .ship import ShipError, ship_enabled
@@ -443,14 +451,26 @@ async def ship_send_back(project_id: str, request: Request, body: SendBackBody |
     return await orch.ship.send_back(_cfg_or_404(orch, project_id), body.note if body else None)
 
 
+@app.get("/api/review/origins")
+async def review_origins(request: Request) -> dict[str, Any]:
+    """Normalized origins TanayOS can review (ship links, local_url, staging_url, review_origins; localhost ==
+    127.0.0.1) -> {origins: [{origin, project_id}]}. The extension matches tabs locally against this list."""
+    return {"origins": review_origins_list(O(request))}
+
+
 @app.get("/api/review/match")
-async def review_match(request: Request, url: str = Query(..., min_length=1)) -> dict[str, Any]:
-    """Which project is this browser tab? Matches the page origin against ship links, local_url, staging_url and
-    review_origins; a project whose ship has a report wins. -> {project_id, project_name, ship}."""
+async def review_match(request: Request, origin: str | None = Query(None, min_length=1),
+                       url: str | None = Query(None, min_length=1)) -> dict[str, Any]:
+    """Which project is this browser tab? `origin` (preferred) or `url` — only scheme://host:port is ever used.
+    Matches against ship links, local_url, staging_url and review_origins; a project whose ship has a report wins.
+    -> {project_id, project_name, ship}."""
+    if not origin and not url:
+        raise HTTPException(422, "pass ?origin=<scheme://host[:port]>")
     orch = O(request)
-    cfg = review_match_project(orch, url)
+    o = normalize_origin(origin or url)
+    cfg = review_match_project(orch, origin_str(o)) if o else None
     if cfg is None:
-        raise HTTPException(404, f"no project matches {url!r}")
+        raise HTTPException(404, f"no project matches {origin_str(o) if o else 'that origin'}")
     st = await orch.ship.refresh(cfg) if ship_enabled(cfg) else orch.ship.state(cfg)
     return {"project_id": cfg.id, "project_name": cfg.name, "ship": st.model_dump(mode="json")}
 

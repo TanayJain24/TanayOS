@@ -224,7 +224,8 @@ Model changes:
 
 REST:
 | POST | `/projects/{id}/ship/report/verdict` | `{section: "fixed"\|"not_fixed", index, verdict, note?}` | `ShipState` |
-| GET | `/review/match?url=<page url>` | | `{project_id, project_name, ship: ShipState}` or 404 — matches the page's origin (scheme+host+port) against `ship.links[].url`, `ship.local_url`, the project's `staging_url`, and `review_origins` |
+| GET | `/review/origins` | | `{origins: [{origin, project_id}]}` — every project's normalized review origins (`scheme://host[:port]`, localhost ≡ 127.0.0.1, default ports dropped) from `ship.links[].url`, `ship.local_url`, `staging_url`, `review_origins`. The extension matches tabs against this locally. |
+| GET | `/review/match?origin=<scheme://host[:port]>` | | `{project_id, project_name, ship: ShipState}` or 404 — matches the origin against the same sources. `?url=` is still accepted but only its scheme+host+port is used. 422 without either. |
 | POST | `/projects/{id}/ship/send-back` | `{note?}` | `{status: "started"\|"queued", agent_id?, position?, items: int}` — starts a follow-up Claude run (normal ship workflow, in place) whose prompt lists every needs_work item (title, original detail/files, how_to_verify, the user's note) + optional overall note. 409 if no needs_work items. Also posts a chat.message to the conversation that started the original run. |
 
 `ProjectConfig.review_origins: list[str]` (optional) — extra origins (e.g. the real Vercel staging URL) that map to the project.

@@ -41,7 +41,10 @@ There is no remote code, no analytics and no CDN. The CSP limits `connect-src` t
 ## How it works
 
 - `background.js` (service worker) sets `openPanelOnActionClick`. When you switch tabs or a URL changes, it waits
-  250 ms, then calls `GET /api/review/match?url=…`, caches the answer per origin for 30 s (5 s when offline), and sets the
+  250 ms, then matches the tab's origin **locally** against `GET /api/review/origins` (refreshed every 60 s, and when the
+  panel sees `ship.updated` / `project.updated`). Only tabs whose origin is in that list trigger
+  `GET /api/review/match?origin=<scheme://host:port>` — never a path or query string; any other tab (Gemini, Overleaf,
+  OAuth redirects, …) causes no request at all. Answers are cached per origin for 30 s (5 s when offline) and drive the
   per-tab badge and tooltip. Tabs opened through "Verify on staging" are tied to their project, so they match even if
   the origin isn't registered.
 - `sidepanel.html/js/css` resolves the active tab through the background (sharing its cache) and renders the

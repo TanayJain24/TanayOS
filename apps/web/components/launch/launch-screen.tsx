@@ -46,7 +46,8 @@ export function LaunchScreen({ project, url, path }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!project || mode === "connecting") return;
+    // offline: the connection manager keeps probing; when it's back `mode` flips to live and this re-runs
+    if (!project || mode === "connecting" || mode === "offline") return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     done.current = false;
@@ -71,7 +72,7 @@ export function LaunchScreen({ project, url, path }: Props) {
     };
 
     const runMock = () => {
-      // offline demo: validate against the mock store's origins, pretend Next compiles for a few seconds
+      // explicit demo mode only (?mock=1 / NEXT_PUBLIC_TANAYOS_MOCK=1): validate against the mock store's origins, pretend Next compiles for a few seconds
       const allowed = knownOrigins(project);
       const base = [...allowed].find((o) => o.includes("//localhost:")) ?? "http://localhost:3000";
       const dest = url ? validateLaunchTarget(url, allowed) : new URL(path || "/", base).toString();
@@ -102,7 +103,7 @@ export function LaunchScreen({ project, url, path }: Props) {
           return;
         }
         setPhase("offline");
-        setDetail("Waiting for the TanayOS API…");
+        setDetail("");
         timer = setTimeout(() => void poll(true), 1500);
         return;
       }
@@ -126,19 +127,31 @@ export function LaunchScreen({ project, url, path }: Props) {
   };
 
   const secs = Math.max(0, Math.round((now - startedAt) / 1000));
+  // backend unreachable (or still being probed): wait, never fake it
+  const waiting = !!project && (mode === "offline" || mode === "connecting" || phase === "offline") && phase !== "invalid";
   const fallbackTarget = target; // only ever a URL the server (or the mock validator) accepted
 
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#07080b] px-4 text-white">
       <div className="w-full max-w-md">
-        {phase === "starting" || phase === "ready" || phase === "offline" ? (
+        {waiting ? (
+          <div className="flex flex-col items-center text-center">
+            <Loader2 className="size-6 animate-spin text-[#93c5fd]" />
+            <h1 className="mt-4 text-[17px] font-medium">{mode === "connecting" ? "Connecting to TanayOS…" : "Waiting for TanayOS backend…"}</h1>
+            {mode !== "connecting" && (
+              <p className="mt-1.5 text-[13px] text-white/55" aria-live="polite">
+                Start it with <code className="font-mono text-white/70">scripts/dev.sh</code> — {name} opens as soon as it&apos;s back.
+              </p>
+            )}
+          </div>
+        ) : phase === "starting" || phase === "ready" ? (
           <div className="flex flex-col items-center text-center">
             <Loader2 className="size-6 animate-spin text-[#86efac]" />
             <h1 className="mt-4 text-[17px] font-medium">
               {phase === "ready" ? `Opening ${name}…` : `Starting ${name}…`}
             </h1>
             <p className="mt-1.5 text-[13px] text-white/55" aria-live="polite">
-              {phase === "offline" ? detail : `${detail && detail !== "ready" ? detail : "compiling"} (${secs}s)`}
+              {`${detail && detail !== "ready" ? detail : "compiling"} (${secs}s)`}
             </p>
             {fallbackTarget && <p className="mt-3 truncate font-mono text-[11.5px] text-white/30">{fallbackTarget}</p>}
             {secs >= 15 && phase !== "ready" && fallbackTarget && (

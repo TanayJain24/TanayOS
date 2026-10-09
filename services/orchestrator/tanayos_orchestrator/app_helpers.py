@@ -113,6 +113,22 @@ def normalize_origin(url: str | None) -> tuple[str, str, int] | None:
     return scheme, host, port or _DEFAULT_PORTS[scheme]
 
 
+def origin_str(o: tuple[str, str, int]) -> str:
+    """(scheme, host, port) -> "scheme://host[:port]" (default port omitted, like the browser's URL.origin)."""
+    scheme, host, port = o
+    return f"{scheme}://{host}" if _DEFAULT_PORTS.get(scheme) == port else f"{scheme}://{host}:{port}"
+
+
+def review_origins_list(orch: Orchestrator) -> list[dict[str, str]]:
+    """Every project's review origins, normalized (localhost == 127.0.0.1) -> [{origin, project_id}].
+    The extension matches tabs against this locally, so it never has to send us a URL it doesn't own."""
+    out: set[tuple[str, str]] = set()
+    for cfg in orch.project_configs():
+        for o in project_origins(orch, cfg):
+            out.add((origin_str(o), cfg.id))
+    return [{"origin": o, "project_id": pid} for o, pid in sorted(out)]
+
+
 def project_origins(orch: Orchestrator, cfg: ProjectConfig) -> set[tuple[str, str, int]]:
     from .ship import ship_enabled
 

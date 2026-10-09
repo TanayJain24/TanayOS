@@ -13,8 +13,9 @@ export function SettingsView() {
   const ws = useStore((s) => s.wsConnected);
   const health = useStore((s) => s.health);
 
-  const modeLabel = mode === "live" ? (ws ? "live" : "live · ws reconnecting") : mode === "mock" ? "offline · mock data" : "connecting";
-  const modeColor = mode === "live" ? (ws ? "#4ade80" : "#fb923c") : mode === "mock" ? "#facc15" : "#93c5fd";
+  const modeLabel =
+    mode === "live" ? (ws ? "live" : "live · ws reconnecting") : mode === "mock" ? "mock data (opt-in)" : mode === "offline" ? "backend offline" : "connecting";
+  const modeColor = mode === "live" ? (ws ? "#4ade80" : "#fb923c") : mode === "mock" ? "#facc15" : mode === "offline" ? "#f87171" : "#93c5fd";
 
   return (
     <Page className="max-w-3xl">

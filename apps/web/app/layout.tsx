@@ -7,6 +7,7 @@ import { Providers } from "@/components/providers";
 import { TopBar } from "@/components/shell/top-bar";
 import { Sidebar } from "@/components/shell/sidebar";
 import { ProjectRail } from "@/components/shell/project-rail";
+import { StaleRegion } from "@/components/shell/offline-banner";
 
 export const metadata: Metadata = {
   title: "TanayOS",
@@ -28,7 +29,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Sidebar />
             <div className="flex min-w-0 flex-1 flex-col">
               <TopBar />
-              <main className="flex flex-1 flex-col">{children}</main>
+              <StaleRegion className="flex flex-1 flex-col">{children}</StaleRegion>
             </div>
             <ProjectRail />
           </div>

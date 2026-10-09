@@ -22,6 +22,32 @@ scripts/dev.sh                  # API on :4200, UI on :4100 (opens the browser)
 
 Put your free Gemini API key (https://aistudio.google.com) in `.env` as `GEMINI_API_KEY=` to enable general questions and image questions.
 
+## Run TanayOS always-on
+
+`scripts/dev.sh` dies with its terminal. To keep the API and UI running (started at login, restarted if they crash), install
+two macOS LaunchAgents — `com.tanayos.orchestrator` (`.venv/bin/python -m tanayos_orchestrator`) and `com.tanayos.web`
+(`npm run dev` in `apps/web`), both `RunAtLoad` + `KeepAlive`:
+
+```bash
+scripts/service.sh status         # installed? running? are :4200 / :4100 answering? (safe to run any time)
+scripts/service.sh --print [DIR]  # preview the plists (stdout, or write + plutil-lint them in DIR) — installs nothing
+scripts/service.sh install        # stop scripts/dev.sh first (same ports), then write ~/Library/LaunchAgents/*.plist and load them
+scripts/service.sh logs [orchestrator|web] [-f]   # data/logs/{orchestrator,web}{,.err}.log
+scripts/service.sh uninstall      # unload + delete the plists
+```
+
+The jobs get a PATH with `/opt/homebrew/bin`, `/usr/local/bin` and Docker's CLI (`/Applications/Docker.app/Contents/Resources/bin`).
+Re-run `install` after moving the repo or switching Node installs.
+
+## When the backend is down
+
+The web UI never fakes data. If the API on :4200 is unreachable it shows a red "TanayOS backend is offline" banner,
+keeps the last real data on screen (greyed out), disables sending in chat, and reconnects automatically (≤5 s backoff),
+refreshing everything when the API is back. `/launch` waits ("Waiting for TanayOS backend…") and then continues.
+
+Mock/demo data is opt-in only: open the UI with `?mock=1` (remembered for that tab; `?mock=0` turns it off) or build with
+`NEXT_PUBLIC_TANAYOS_MOCK=1`.
+
 ## How chat is routed
 
 | You say | Goes to |
