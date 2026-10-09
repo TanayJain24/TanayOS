@@ -18,8 +18,13 @@ class ClaudeProc:
 
 def claude_processes() -> list[ClaudeProc]:
     """All running `claude` processes with their working directory (macOS/Linux via lsof)."""
+    # Find pids by executable name first: Claude Code renames its process title to its version
+    # (lsof shows "2.1.292"), so `lsof -c claude` alone misses it.
     try:
-        out = subprocess.run(["lsof", "-a", "-c", "claude", "-d", "cwd", "-Fpn"],
+        pids = subprocess.run(["pgrep", "-x", "claude"], capture_output=True, text=True, timeout=5).stdout.split()
+        if not pids:
+            return []
+        out = subprocess.run(["lsof", "-a", "-p", ",".join(pids), "-d", "cwd", "-Fpn"],
                              capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
