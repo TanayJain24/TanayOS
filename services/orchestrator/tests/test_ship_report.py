@@ -193,7 +193,7 @@ def test_missing_report_and_failed_checks_message(ship_env, monkeypatch):
         rep = st["report"]
         assert rep["notes"] == [NO_REPORT_NOTE] and rep["summary"].startswith("Created hello.txt.")
         assert st["links"] == []
-        msg = _assistant_msgs(c)[-1]["content"]
+        msg = wait_for(lambda: (m := _assistant_msgs(c)) and "Checks failed" in m[-1]["content"] and m)[-1]["content"]
         assert "no structured report" in msg and "Checks failed (`echo nope; false`)" in msg
         assert c.post("/api/projects/shipdemo/ship/report/check",
                       json={"section": "fixed", "index": 0, "checked": True}).status_code == 404

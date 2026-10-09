@@ -318,6 +318,25 @@ class ShipService:
         rc, out = await self._git(cfg, "rev-parse", "--abbrev-ref", "HEAD", timeout=15)
         return out.strip().splitlines()[-1] if rc == 0 and out.strip() else None
 
+    async def _pull_failure_message(self, cfg: ProjectConfig, rc: int, out: str) -> str:
+        """Plain-English reason the pre-run pull failed (the raw git output goes in the step detail)."""
+        branch = await self.current_branch(cfg) or "the branch"
+        if "fast-forward" in out or "diverg" in out.lower():
+            _, ahead = await self._git(cfg, "rev-list", "--count", f"origin/{branch}..HEAD")
+            _, behind = await self._git(cfg, "rev-list", "--count", f"HEAD..origin/{branch}")
+            _, mine = await self._git(cfg, "log", "--format=%h %s", f"origin/{branch}..HEAD")
+            mine_list = "; ".join(l for l in mine.splitlines()[:3] if l.strip())
+            return (f"Nothing was started: your local `{branch}` in {cfg.name} has {ahead.strip()} commit(s) "
+                    f"that aren't on GitHub ({mine_list}) and GitHub has {behind.strip()} newer commit(s), so it "
+                    f"can't just pull. Push or merge your local commit(s), or drop them if you don't need them, "
+                    f"then try again.")
+        if "local changes" in out or "would be overwritten" in out:
+            return (f"Nothing was started: uncommitted changes in {cfg.name} conflict with the newer code on "
+                    f"GitHub. Commit or stash them, then try again.")
+        if "Could not resolve host" in out or "unable to access" in out:
+            return f"Nothing was started: couldn't reach GitHub to pull {cfg.name} (offline?). Try again."
+        return f"Nothing was started: `git pull --ff-only` failed in {cfg.name} (exit {rc}). Details are in the pull step."
+
     def _external_claude(self, path: Path) -> list[claude_procs.ClaudeProc]:
         """Claude sessions the user opened in this folder (VS Code, terminal); TanayOS's own agents excluded."""
         ours: set[int] = set()
@@ -514,9 +533,8 @@ class ShipService:
             await self._changed(cfg.id)
             rc, out = await self._git(cfg, "pull", "--ff-only")
             if rc != 0:
-                msg = (f"`git pull --ff-only` failed (exit {rc}). Nothing was started; fix the folder "
-                       f"(e.g. diverged from origin or conflicting local changes) and try again.\n{out}")
-                self._end(step, "failed", msg.strip())
+                msg = await self._pull_failure_message(cfg, rc, out)
+                self._end(step, "failed", f"{msg}\n\n{out}".strip())  # full git output stays in the step
                 return msg
             self._end(step, "ok", out or "up to date")
         else:
