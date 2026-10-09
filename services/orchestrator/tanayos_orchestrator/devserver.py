@@ -118,6 +118,22 @@ def target_url(base: str, path: str | None) -> str:
     return base.rstrip("/") + p
 
 
+# Tools a dev server may shell out to (docker, node, brew python) that aren't on a minimal PATH:
+# Docker Desktop keeps its CLI inside the app bundle unless the user installed the symlinks.
+EXTRA_PATH = [
+    "/opt/homebrew/bin", "/usr/local/bin",
+    "/Applications/Docker.app/Contents/Resources/bin", str(Path.home() / ".docker" / "bin"),
+    str(Path.home() / ".local" / "bin"),
+]
+
+
+def dev_env() -> dict[str, str]:
+    env = dict(os.environ)
+    parts = env.get("PATH", "").split(os.pathsep)
+    env["PATH"] = os.pathsep.join(parts + [p for p in EXTRA_PATH if p not in parts and Path(p).is_dir()])
+    return env
+
+
 @dataclass
 class _Managed:
     pid: int
@@ -282,6 +298,7 @@ class DevServerManager:
                 stdout=logf, stderr=subprocess.STDOUT,
                 start_new_session=True,  # setsid: own session + process group, survives the orchestrator
                 close_fds=True,
+                env=dev_env(),
             )
         self._managed[cfg.id] = _Managed(pid=proc.pid, port=port, command=cfg.development.command,
                                          log_path=log_path, started_at=time.time(), proc=proc)
