@@ -1,7 +1,8 @@
 "use client";
 
-// Left sidebar: the nav (same pill look the bottom bar had), "+ New chat" and the
-// conversation history. Collapsible to icons on desktop; a slide-over on narrow screens.
+// Left sidebar: the nav (same pill look the bottom bar had), "+ New chat" and the chats grouped into
+// topic folders (one per project, General, and the user's own topics). Collapsible to icons on desktop;
+// a slide-over on narrow screens.
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -9,12 +10,17 @@ import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
+  ArrowRightLeft,
   Bot,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   FolderOpen,
+  FolderPlus,
   House,
   ListChecks,
+  MoreHorizontal,
   Orbit,
   PanelLeftClose,
   PanelLeftOpen,
@@ -24,14 +30,27 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { deleteConversation, newChat, openConversation, renameConversation } from "@/lib/actions";
+import {
+  createTopic,
+  deleteConversation,
+  deleteTopic,
+  moveConversation,
+  newChat,
+  openConversation,
+  renameConversation,
+  renameTopic,
+} from "@/lib/actions";
 import { notifyError } from "@/lib/notify";
 import { useStore } from "@/lib/store";
+import { GENERAL, topicOf, type TopicInfo } from "@/lib/topics";
 import type { Conversation } from "@/lib/types";
-import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { TopicPicker, useTopics } from "@/components/chat/topic-picker";
+import { ThemeBadge } from "@/components/chat/chat-theme";
 import { Logo } from "./logo";
+import { useRailItems } from "./project-rail";
 
 const ITEMS = [
   { href: "/", label: "Home", icon: House },
@@ -45,16 +64,19 @@ const ITEMS = [
 ];
 
 const COLLAPSED_KEY = "tanayos.sidebar.collapsed";
+const FOLDERS_KEY = "tanayos.sidebar.folders";
 
 export function Sidebar() {
   const collapsed = useStore((s) => s.sidebarCollapsed);
   const open = useStore((s) => s.sidebarOpen);
   const set = useStore((s) => s.set);
 
-  // per-viewer convenience: remember collapsed/expanded
+  // per-viewer convenience: remember collapsed/expanded (sidebar and each topic folder)
   useEffect(() => {
     try {
       if (localStorage.getItem(COLLAPSED_KEY) === "1") set({ sidebarCollapsed: true });
+      const folders = JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? "{}");
+      if (folders && typeof folders === "object") set({ folderOpen: folders });
     } catch {
       /* storage unavailable */
     }
@@ -142,7 +164,7 @@ function SidebarBody({ collapsed, onToggle, onClose }: { collapsed: boolean; onT
 
       <NewChatButton collapsed={collapsed} />
 
-      {!collapsed && <History />}
+      {!collapsed && <TopicFolders />}
     </div>
   );
 }
@@ -234,146 +256,428 @@ function NewChatButton({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-/* ------------------------------ history ------------------------------ */
+/* ------------------------------ topic folders ------------------------------ */
 
-const GROUPS = ["Today", "Yesterday", "Previous 7 days", "Older"] as const;
+const FOLDER_PREVIEW = 5;
 
-function groupOf(iso: string, now: Date): (typeof GROUPS)[number] {
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const t = new Date(iso).getTime();
-  if (t >= start) return "Today";
-  if (t >= start - 86_400_000) return "Yesterday";
-  if (t >= start - 7 * 86_400_000) return "Previous 7 days";
-  return "Older";
+interface Folder {
+  topic: TopicInfo;
+  chats: Conversation[];
+  /** Most recent chat in it (ISO), "" when empty. */
+  updated: string;
+  attention: boolean;
+  unread: boolean;
 }
 
-function History() {
+function setFolderOpen(id: string, open: boolean) {
+  const next = { ...useStore.getState().folderOpen, [id]: open };
+  useStore.getState().set({ folderOpen: next });
+  try {
+    localStorage.setItem(FOLDERS_KEY, JSON.stringify(next));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Projects (most recent activity first), General, then the user's own topics. */
+function useFolders(): Folder[] {
   const conversations = useStore((s) => s.conversations);
-  // shared clock (0 during prerender), bucketed to the minute so grouping isn't recomputed every second
-  const minute = Math.floor(useNow() / 60_000);
-  const grouped = useMemo(() => {
-    const now = new Date(minute * 60_000);
-    const out = new Map<string, Conversation[]>();
+  const projects = useStore((s) => s.projects);
+  const topics = useStore((s) => s.topics);
+  const active = useStore((s) => s.activeConversation);
+  const unread = useStore((s) => s.unread);
+  const all = useTopics();
+  const rail = useRailItems();
+  return useMemo(() => {
+    const needsYou = new Set(rail.filter((r) => r.attention.length).map((r) => r.project.id));
+    const byTopic = new Map<string, Conversation[]>();
     for (const c of conversations) {
-      const g = groupOf(c.updated_at, now);
-      out.set(g, [...(out.get(g) ?? []), c]);
+      // a chat whose exchanges were all filed elsewhere is empty: hide it unless it's open
+      if (!c.message_count && c.id !== active) continue;
+      const t = topicOf(c, projects, topics);
+      byTopic.set(t, [...(byTopic.get(t) ?? []), c]);
     }
-    return GROUPS.filter((g) => out.has(g)).map((g) => [g, out.get(g)!] as const);
-  }, [conversations, minute]);
+    const lastActivity = new Map(projects.map((p) => [p.id, p.last_activity ?? ""]));
+    const folders = all.map((topic): Folder => {
+      const chats = (byTopic.get(topic.id) ?? []).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+      return {
+        topic,
+        chats,
+        updated: chats[0]?.updated_at ?? "",
+        attention: needsYou.has(topic.id),
+        unread: chats.some((c) => unread[c.id] && c.id !== active),
+      };
+    });
+    const recency = (f: Folder) => {
+      const pa = lastActivity.get(f.topic.id) ?? "";
+      return f.updated > pa ? f.updated : pa;
+    };
+    const rank = (f: Folder) => (f.topic.kind === "project" ? 0 : f.topic.kind === "general" ? 1 : 2);
+    return folders.sort((a, b) => rank(a) - rank(b) || recency(b).localeCompare(recency(a)));
+  }, [conversations, projects, topics, active, unread, all, rail]);
+}
+
+function TopicFolders() {
+  const folders = useFolders();
+  const folderOpen = useStore((s) => s.folderOpen);
+  const active = useStore((s) => s.activeConversation);
+  const [creating, setCreating] = useState(false);
+  const any = folders.some((f) => f.chats.length);
+  // default: the first few folders with chats (and the one holding the open chat) start open
+  const defaults = useMemo(() => {
+    const open = new Set(folders.filter((f) => f.chats.length).slice(0, 3).map((f) => f.topic.id));
+    for (const f of folders) if (f.chats.some((c) => c.id === active)) open.add(f.topic.id);
+    return open;
+  }, [folders, active]);
 
   return (
-    <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
-      {!conversations.length && <p className="px-2 pt-2 text-[11px] text-white/30">No conversations yet.</p>}
-      {grouped.map(([label, list]) => (
-        <div key={label} className="mb-3">
-          <div className="px-2 pb-1 font-mono text-[10px] tracking-widest text-white/30 uppercase">{label}</div>
-          {list.map((c) => (
-            <HistoryRow key={c.id} conversation={c} />
-          ))}
-        </div>
-      ))}
+    <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
+      <div className="flex items-center justify-between px-2 pb-1">
+        <span className="font-mono text-[10px] tracking-widest text-white/30 uppercase">Chats</span>
+        <button
+          type="button"
+          onClick={() => setCreating(true)}
+          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-white/40 transition-colors hover:bg-white/[0.05] hover:text-white/80"
+        >
+          <FolderPlus className="size-3" /> New topic
+        </button>
+      </div>
+      {creating && <NewTopicInput onDone={() => setCreating(false)} />}
+      {!any && <p className="px-2 pt-1 pb-2 text-[11px] text-white/30">No conversations yet.</p>}
+      <div className="space-y-0.5 pb-3">
+        {folders.map((f) => (
+          <TopicFolder key={f.topic.id} folder={f} open={folderOpen[f.topic.id] ?? defaults.has(f.topic.id)} />
+        ))}
+      </div>
     </div>
   );
 }
 
-function HistoryRow({ conversation: c }: { conversation: Conversation }) {
+function NewTopicInput({ onDone }: { onDone: () => void }) {
+  const [draft, setDraft] = useState("");
+  const done = useRef(false);
+  const commit = () => {
+    if (done.current) return;
+    done.current = true;
+    onDone();
+    const title = draft.trim();
+    if (!title) return;
+    createTopic(title)
+      .then((t) => t && setFolderOpen(t.id, true))
+      .catch((err) => notifyError("Couldn't create the topic", err));
+  };
+  return (
+    <div className="mb-1 flex items-center gap-1.5 rounded-lg bg-white/[0.06] px-2 py-1">
+      <FolderPlus className="size-3.5 shrink-0 text-white/40" />
+      <input
+        autoFocus
+        value={draft}
+        placeholder="Topic name, e.g. Habit Tracker App"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") {
+            done.current = true;
+            onDone();
+          }
+        }}
+        className="min-w-0 flex-1 bg-transparent text-[12.5px] text-white outline-none placeholder:text-white/30"
+        aria-label="New topic name"
+      />
+    </div>
+  );
+}
+
+function useStartChatIn() {
+  const router = useRouter();
+  return (topic: string) => {
+    newChat(topic);
+    const here = window.location.pathname;
+    if (here !== "/" && here !== "/chat") router.push("/");
+  };
+}
+
+function TopicFolder({ folder: f, open }: { folder: Folder; open: boolean }) {
+  const startIn = useStartChatIn();
+  const [showAll, setShowAll] = useState(false);
+  const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
+  const [menu, setMenu] = useState(false);
+  const holdsActive = useStore((s) => f.chats.some((c) => c.id === s.activeConversation));
+  const draftHere = useStore((s) => !s.activeConversation && (s.draftTopic ?? GENERAL) === f.topic.id);
+  const custom = f.topic.kind === "custom";
+  const visible = showAll ? f.chats : f.chats.slice(0, FOLDER_PREVIEW);
+
+  if (mode === "rename")
+    return (
+      <InlineRename
+        initial={f.topic.title}
+        label="Topic name"
+        onDone={(title) => {
+          setMode("view");
+          if (title && title !== f.topic.title) renameTopic(f.topic.id, title).catch((err) => notifyError("Couldn't rename the topic", err));
+        }}
+      />
+    );
+
+  if (mode === "delete")
+    return (
+      <ConfirmRow
+        text={`Delete “${f.topic.title}”? Its chats move to General.`}
+        onConfirm={() => {
+          setMode("view");
+          deleteTopic(f.topic.id).catch((err) => notifyError("Couldn't delete the topic", err));
+        }}
+        onCancel={() => setMode("view")}
+      />
+    );
+
+  return (
+    <div>
+      <div
+        className={cn(
+          "group/folder flex items-center rounded-lg transition-colors hover:bg-white/[0.04]",
+          (holdsActive || draftHere) && !open && "bg-white/[0.04]",
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => setFolderOpen(f.topic.id, !open)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-1 pl-1.5 text-left text-[12.5px] text-white/70 hover:text-white/90"
+        >
+          <ChevronRight className={cn("size-3 shrink-0 text-white/30 transition-transform", open && "rotate-90")} />
+          <ThemeBadge topic={f.topic} />
+          <span className={cn("min-w-0 flex-1 truncate", f.topic.kind === "general" && "text-white/60")}>{f.topic.title}</span>
+          {f.attention && (
+            <span className="size-1.5 shrink-0 rounded-full bg-[#facc15] shadow-[0_0_6px_#facc15]" aria-label="needs you" title="Needs you" />
+          )}
+          {f.unread && (!open || !f.attention) && (
+            <span className="size-1.5 shrink-0 rounded-full bg-[#7c9cff] shadow-[0_0_6px_#7c9cff]" aria-label="unread" />
+          )}
+          {!open && f.chats.length > 0 && <span className="shrink-0 font-mono text-[10px] text-white/25 tabular-nums">{f.chats.length}</span>}
+        </button>
+        <div className="flex shrink-0 items-center pr-1 opacity-0 transition-opacity group-focus-within/folder:opacity-100 group-hover/folder:opacity-100">
+          <button
+            type="button"
+            aria-label={`New chat in ${f.topic.title}`}
+            title={`New chat in ${f.topic.title}`}
+            onClick={() => {
+              setFolderOpen(f.topic.id, true);
+              startIn(f.topic.id);
+            }}
+            className="rounded p-1 text-white/40 hover:bg-white/[0.08] hover:text-white/85"
+          >
+            <Plus className="size-3" />
+          </button>
+          {custom && (
+            <Popover open={menu} onOpenChange={setMenu}>
+              <PopoverTrigger aria-label="Topic options" className="rounded p-1 text-white/40 hover:bg-white/[0.08] hover:text-white/85">
+                <MoreHorizontal className="size-3" />
+              </PopoverTrigger>
+              <PopoverContent side="right" align="start" className="w-44 p-1">
+                <MenuItem icon={Pencil} label="Rename" onClick={() => (setMenu(false), setMode("rename"))} />
+                <MenuItem icon={Trash2} label="Delete" danger onClick={() => (setMenu(false), setMode("delete"))} />
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
+      </div>
+
+      {open && (
+        <div className="ml-[13px] border-l border-white/[0.06] pl-1.5">
+          {!f.chats.length && (
+            <button
+              type="button"
+              onClick={() => startIn(f.topic.id)}
+              className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] text-white/30 hover:bg-white/[0.04] hover:text-white/60"
+            >
+              <Plus className="size-3" /> New chat in {f.topic.title}
+            </button>
+          )}
+          {visible.map((c) => (
+            <HistoryRow key={c.id} conversation={c} topic={f.topic.id} />
+          ))}
+          {f.chats.length > FOLDER_PREVIEW && (
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              className="w-full rounded-lg px-2 py-1 text-left font-mono text-[10.5px] text-white/35 hover:bg-white/[0.04] hover:text-white/70"
+            >
+              {showAll ? "Show less" : `Show all (${f.chats.length})`}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MenuItem({
+  icon: Icon,
+  label,
+  onClick,
+  danger,
+  trailing,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+  trailing?: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] transition-colors",
+        danger ? "text-[#fca5a5] hover:bg-[#f87171]/10" : "text-white/75 hover:bg-white/[0.06] hover:text-white",
+      )}
+    >
+      <Icon className="size-3.5 shrink-0 opacity-70" />
+      <span className="flex-1">{label}</span>
+      {trailing}
+    </button>
+  );
+}
+
+function InlineRename({ initial, label, onDone }: { initial: string; label: string; onDone: (value: string | null) => void }) {
+  const [draft, setDraft] = useState(initial);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  useEffect(() => inputRef.current?.select(), []);
+  const finish = (value: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(value);
+  };
+  return (
+    <div className="flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-1">
+      <input
+        ref={inputRef}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => finish(draft.trim())}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") finish(draft.trim());
+          if (e.key === "Escape") finish(null);
+        }}
+        className="min-w-0 flex-1 bg-transparent text-[12.5px] text-white outline-none"
+        aria-label={label}
+      />
+      <Check className="size-3.5 text-white/40" />
+    </div>
+  );
+}
+
+function ConfirmRow({ text, onConfirm, onCancel }: { text: string; onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <div className="flex items-center gap-1.5 rounded-lg border border-[#f87171]/25 bg-[#f87171]/[0.06] px-2 py-1.5 text-[12px]">
+      <span className="min-w-0 flex-1 truncate text-white/70" title={text}>
+        {text}
+      </span>
+      <button type="button" className="rounded px-1.5 py-0.5 text-[#fca5a5] hover:bg-[#f87171]/15" onClick={onConfirm}>
+        Delete
+      </button>
+      <button type="button" className="rounded px-1.5 py-0.5 text-white/50 hover:bg-white/5" onClick={onCancel}>
+        Cancel
+      </button>
+    </div>
+  );
+}
+
+function HistoryRow({ conversation: c, topic }: { conversation: Conversation; topic: string }) {
   const router = useRouter();
   const active = useStore((s) => s.activeConversation === c.id);
   const unread = useStore((s) => !!s.unread[c.id]);
   const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
-  const [draft, setDraft] = useState(c.title);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (mode === "rename") inputRef.current?.select();
-  }, [mode]);
+  const [menu, setMenu] = useState<false | "main" | "move">(false);
 
   const open = () => {
     void openConversation(c.id);
     const here = window.location.pathname;
     if (here !== "/" && here !== "/chat") router.push("/");
   };
-  const commitRename = () => {
-    setMode("view");
-    if (draft.trim() && draft.trim() !== c.title) renameConversation(c.id, draft).catch((err) => notifyError("Couldn't rename", err));
-  };
 
   if (mode === "rename")
     return (
-      <div className="flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-1">
-        <input
-          ref={inputRef}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commitRename}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") commitRename();
-            if (e.key === "Escape") {
-              setDraft(c.title);
-              setMode("view");
-            }
-          }}
-          className="min-w-0 flex-1 bg-transparent text-[12.5px] text-white outline-none"
-          aria-label="Conversation title"
-        />
-        <Check className="size-3.5 text-white/40" />
-      </div>
+      <InlineRename
+        initial={c.title}
+        label="Conversation title"
+        onDone={(title) => {
+          setMode("view");
+          if (title && title !== c.title) renameConversation(c.id, title).catch((err) => notifyError("Couldn't rename", err));
+        }}
+      />
     );
 
   if (mode === "delete")
     return (
-      <div className="flex items-center gap-1.5 rounded-lg border border-[#f87171]/25 bg-[#f87171]/[0.06] px-2 py-1.5 text-[12px]">
-        <span className="min-w-0 flex-1 truncate text-white/70">Delete “{c.title}”?</span>
-        <button
-          type="button"
-          className="rounded px-1.5 py-0.5 text-[#fca5a5] hover:bg-[#f87171]/15"
-          onClick={() => {
-            setMode("view");
-            deleteConversation(c.id).catch((err) => notifyError("Couldn't delete", err));
-          }}
-        >
-          Delete
-        </button>
-        <button type="button" className="rounded px-1.5 py-0.5 text-white/50 hover:bg-white/5" onClick={() => setMode("view")}>
-          Cancel
-        </button>
-      </div>
+      <ConfirmRow
+        text={`Delete “${c.title}”?`}
+        onConfirm={() => {
+          setMode("view");
+          deleteConversation(c.id).catch((err) => notifyError("Couldn't delete", err));
+        }}
+        onCancel={() => setMode("view")}
+      />
     );
 
   return (
     <div
       className={cn(
         "group relative flex items-center rounded-lg transition-colors",
-        active ? "bg-white/[0.07] text-white" : "text-white/60 hover:bg-white/[0.04] hover:text-white/90",
+        active ? "bg-white/[0.07] text-white" : "text-white/55 hover:bg-white/[0.04] hover:text-white/90",
       )}
     >
       <button type="button" onClick={open} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-1 pl-2 text-left text-[12.5px]" title={c.title}>
         <span className="min-w-0 flex-1 truncate">{c.title}</span>
         {unread && !active && <span className="size-1.5 shrink-0 rounded-full bg-[#7c9cff] shadow-[0_0_6px_#7c9cff]" aria-label="unread" />}
       </button>
-      <div className="flex shrink-0 items-center pr-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-        <button
-          type="button"
-          aria-label="Rename"
-          title="Rename"
-          onClick={() => {
-            setDraft(c.title);
-            setMode("rename");
-          }}
-          className="rounded p-1 text-white/40 hover:bg-white/[0.08] hover:text-white/85"
+      <Popover open={!!menu} onOpenChange={(o) => setMenu(o ? "main" : false)}>
+        <PopoverTrigger
+          aria-label="Chat options"
+          className={cn(
+            "mr-1 shrink-0 rounded p-1 text-white/40 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-white/[0.08] hover:text-white/85 data-[popup-open]:opacity-100",
+          )}
         >
-          <Pencil className="size-3" />
-        </button>
-        <button
-          type="button"
-          aria-label="Delete"
-          title="Delete"
-          onClick={() => setMode("delete")}
-          className="rounded p-1 text-white/40 hover:bg-[#f87171]/10 hover:text-[#fca5a5]"
-        >
-          <Trash2 className="size-3" />
-        </button>
-      </div>
+          <MoreHorizontal className="size-3" />
+        </PopoverTrigger>
+        <PopoverContent side="right" align="start" className="w-52 p-1">
+          {menu === "move" ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setMenu("main")}
+                className="mb-0.5 flex w-full items-center gap-1 rounded-md px-1.5 py-1 font-mono text-[10px] tracking-widest text-white/40 uppercase hover:text-white/70"
+              >
+                <ChevronLeft className="size-3" /> Move to…
+              </button>
+              <TopicPicker
+                current={topic}
+                onPick={(t) => {
+                  setMenu(false);
+                  if (t === topic) return;
+                  setFolderOpen(t, true);
+                  moveConversation(c.id, t).catch((err) => notifyError("Couldn't move the chat", err));
+                }}
+              />
+            </>
+          ) : (
+            <>
+              <MenuItem icon={Pencil} label="Rename" onClick={() => (setMenu(false), setMode("rename"))} />
+              <MenuItem
+                icon={ArrowRightLeft}
+                label="Move to…"
+                onClick={() => setMenu("move")}
+                trailing={<ChevronRight className="size-3 text-white/30" />}
+              />
+              <MenuItem icon={Trash2} label="Delete" danger onClick={() => (setMenu(false), setMode("delete"))} />
+            </>
+          )}
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }

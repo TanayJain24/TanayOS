@@ -16,17 +16,30 @@ import {
   mockShipAck,
   mockShipPromote,
   mockShipPush,
+  mockMoveMessages,
   mockStashConversation,
   refreshConversations,
   registerMockAgent,
   rememberConversation,
 } from "./live";
-import { MOCK_DIFF, mockId, mockReply } from "./mock";
+import { MOCK_DIFF, mockId, mockPlacement, mockReply } from "./mock";
+import { GENERAL, topicInfo, topicOf, topicSlug } from "./topics";
 import { chatTitle, isAgentActive, useStore } from "./store";
 import { attentionKey } from "./attention";
 import { verdictOf } from "./progress";
 import { openSite } from "./launch";
-import type { Agent, AttentionKind, ChatAttachment, ChatMessage, ProjectAttention, ReviewVerdict, SendBackResult, ShipState } from "./types";
+import type {
+  Agent,
+  AttentionKind,
+  ChatAttachment,
+  ChatMessage,
+  Conversation,
+  ProjectAttention,
+  ReviewVerdict,
+  SendBackResult,
+  ShipState,
+  Topic,
+} from "./types";
 
 const get = () => useStore.getState();
 /** True unless mock mode was explicitly enabled: offline / connecting still hit the real API (and fail). */
@@ -34,32 +47,35 @@ const isLive = () => get().mode !== "mock";
 
 /* ------------------------------ conversations ------------------------------ */
 
-/** Start a fresh chat. The conversation itself is created on the first message. */
-export function newChat() {
+const byTime = (a: ChatMessage, b: ChatMessage) => (a.created_at < b.created_at ? -1 : 1);
+
+/** Start a fresh chat (optionally inside a topic folder). The conversation itself is created on the first message. */
+export function newChat(topic?: string | null) {
   const prev = get().activeConversation;
   if (!isLive() && prev) mockStashConversation(prev, get().chat);
-  get().set({ activeConversation: null, chat: [], chatPending: false, sidebarOpen: false });
+  get().set({ activeConversation: null, chat: [], chatPending: false, sidebarOpen: false, draftTopic: topic && topic !== GENERAL ? topic : null });
   rememberConversation(null);
 }
 
-export async function openConversation(id: string): Promise<void> {
+export async function openConversation(id: string, opts: { force?: boolean } = {}): Promise<void> {
   const s = get();
-  if (s.activeConversation === id && s.chat.length) {
+  if (!opts.force && s.activeConversation === id && s.chat.length) {
     get().set({ sidebarOpen: false });
     return;
   }
-  if (!isLive() && s.activeConversation) mockStashConversation(s.activeConversation, s.chat);
+  if (!isLive() && s.activeConversation && s.activeConversation !== id) mockStashConversation(s.activeConversation, s.chat);
   const unread = { ...s.unread };
   delete unread[id];
-  get().set({ activeConversation: id, chat: isLive() ? [] : mockConversationMessages(id), unread, chatPending: false, sidebarOpen: false });
+  const keep = opts.force && s.activeConversation === id ? s.chat : [];
+  get().set({ activeConversation: id, chat: isLive() ? keep : mockConversationMessages(id), unread, chatPending: false, sidebarOpen: false });
   rememberConversation(id);
   if (!isLive()) return;
   try {
     const history = await api.chatHistory(id);
     if (get().activeConversation !== id) return; // switched again meanwhile
-    get().set({ chat: [...history].sort((a, b) => (a.created_at < b.created_at ? -1 : 1)) });
+    get().set({ chat: [...history].sort(byTime) });
   } catch {
-    /* keep empty */
+    /* keep what we have */
   }
 }
 
@@ -94,26 +110,279 @@ export async function deleteConversation(id: string): Promise<void> {
   }
 }
 
+/** Topic of the open chat (or of the "New chat" about to be created). Follow-ups default to its project. */
+export function currentTopicId(): string {
+  const s = get();
+  if (!s.activeConversation) return s.draftTopic ?? GENERAL;
+  return topicOf(
+    s.conversations.find((c) => c.id === s.activeConversation),
+    s.projects,
+    s.topics,
+  );
+}
+
+/** Move a whole chat into another topic folder (sidebar "Move to…" / the header topic pill). */
+export async function moveConversation(id: string | null, topic: string): Promise<void> {
+  if (!id) {
+    // a fresh "New chat": just change where it will be created
+    get().set({ draftTopic: topic === GENERAL ? null : topic });
+    return;
+  }
+  const before = get().conversations;
+  get().set({ conversations: before.map((c) => (c.id === id ? { ...c, topic } : c)) });
+  if (!isLive()) return;
+  try {
+    await api.setConversationTopic(id, topic);
+  } catch (err) {
+    get().set({ conversations: before });
+    throw err;
+  }
+}
+
+/** "+ New topic": user-created custom folder (TanayOS never creates topics on its own). */
+export async function createTopic(title: string): Promise<Topic | null> {
+  const t = title.trim();
+  if (!t) return null;
+  const existing = get().topics.find((x) => x.title.toLowerCase() === t.toLowerCase());
+  if (existing) return existing;
+  const topic: Topic = isLive()
+    ? await api.createTopic(t)
+    : { id: topicSlug(t), title: t, kind: "custom", created_at: new Date().toISOString() };
+  get().set({ topics: [...get().topics.filter((x) => x.id !== topic.id), { ...topic, kind: "custom" }] });
+  return topic;
+}
+
+export async function renameTopic(id: string, title: string): Promise<void> {
+  const t = title.trim();
+  if (!t) return;
+  const before = get().topics;
+  get().set({ topics: before.map((x) => (x.id === id ? { ...x, title: t } : x)) });
+  if (!isLive()) return;
+  try {
+    await api.renameTopic(id, t);
+  } catch (err) {
+    get().set({ topics: before });
+    throw err;
+  }
+}
+
+/** Delete a custom topic; its chats move to General. Only from the user's confirm click. */
+export async function deleteTopic(id: string): Promise<void> {
+  const s = get();
+  const before = { topics: s.topics, conversations: s.conversations, draftTopic: s.draftTopic };
+  get().set({
+    topics: s.topics.filter((x) => x.id !== id),
+    conversations: s.conversations.map((c) => (c.topic === id ? { ...c, topic: GENERAL } : c)),
+    draftTopic: s.draftTopic === id ? null : s.draftTopic,
+  });
+  if (!isLive()) return;
+  try {
+    await api.deleteTopic(id);
+    void refreshConversations();
+  } catch (err) {
+    get().set(before);
+    throw err;
+  }
+}
+
 /** The active conversation id, creating one first when this is a fresh "New chat". */
 async function ensureConversation(firstMessage: string): Promise<string> {
   const active = get().activeConversation;
   if (active) return active;
   const now = new Date().toISOString();
+  const topic = get().draftTopic ?? GENERAL;
   let id = mockId("conv");
   let title = chatTitle(firstMessage);
   if (isLive()) {
     try {
-      const c = await api.createConversation();
+      const c = await api.createConversation(topic !== GENERAL ? { topic } : {});
       id = c.id;
       title = c.title && c.title !== "New chat" ? c.title : title;
     } catch {
       id = "default"; // older server without /conversations
     }
   }
-  const conv = { id, title, created_at: now, updated_at: now, message_count: 0 };
-  get().set({ activeConversation: id, conversations: [conv, ...get().conversations.filter((c) => c.id !== id)] });
+  const conv: Conversation = { id, title, created_at: now, updated_at: now, message_count: 0, topic };
+  get().set({ activeConversation: id, draftTopic: null, conversations: [conv, ...get().conversations.filter((c) => c.id !== id)] });
   rememberConversation(id);
   return id;
+}
+
+/** Bump (or add) a conversation row for a filed exchange so its folder shows it right away. */
+function bumpConversation(id: string, topic: string, at: string, added: number, title?: string) {
+  const list = get().conversations;
+  const cur = list.find((c) => c.id === id);
+  const next: Conversation = cur
+    ? { ...cur, updated_at: at > cur.updated_at ? at : cur.updated_at, message_count: cur.message_count + added, topic: cur.topic ?? topic }
+    : { id, title: title ?? "New chat", created_at: at, updated_at: at, message_count: added, topic };
+  get().set({ conversations: [next, ...list.filter((c) => c.id !== id)].sort((x, y) => (x.updated_at < y.updated_at ? 1 : -1)) });
+}
+
+const topicTitle = (id: string) => topicInfo(id, get().projects, get().topics).title;
+
+/** Id of the user message the reply answers (the closest user message before it). */
+function exchangeUserId(list: ChatMessage[], replyId: string): string | null {
+  const i = list.findIndex((m) => m.id === replyId);
+  for (let j = i - 1; j >= 0; j--) if (list[j].role === "user") return list[j].id;
+  return null;
+}
+
+/**
+ * The reply landed in another conversation than the one the user sent from (the server filed the exchange into a
+ * topic chat): follow it there — the user's message moves with it (no duplicate left behind) — and show
+ * "Moved to X · Undo · Keep here".
+ */
+function followMovedReply(reply: ChatMessage, sentFrom: string, localId: string, userId: string | null) {
+  const s = get();
+  const dest = reply.conversation_id;
+  const topic = reply.moved?.topic ?? topicOf(s.conversations.find((c) => c.id === dest), s.projects, s.topics);
+  get().set({ moveChips: { ...s.moveChips, [reply.id]: { from: sentFrom, to: dest, topic, userId } } });
+  if (isLive()) bumpConversation(dest, topic, reply.created_at, 2, topicTitle(topic));
+  const name = topicTitle(topic);
+
+  if (s.activeConversation === sentFrom) {
+    const echo = s.chat.find((m) => m.id === localId);
+    const rest = s.chat.filter((m) => m.id !== localId);
+    if (!isLive()) mockStashConversation(sentFrom, rest);
+    const unread = { ...s.unread };
+    delete unread[dest];
+    // carry the user's message over so the exchange appears there at once; history replaces it with the real copy
+    const carried = isLive()
+      ? [...(echo ? [{ ...echo, conversation_id: dest }] : []), reply]
+      : mockConversationMessages(dest);
+    get().set({ activeConversation: dest, chat: carried, unread });
+    rememberConversation(dest);
+    if (isLive()) {
+      void api
+        .chatHistory(dest)
+        .then((history) => {
+          if (get().activeConversation !== dest || !history.some((m) => m.id === reply.id)) return;
+          get().set({ chat: [...history].sort(byTime) });
+        })
+        .catch(() => {});
+    }
+  } else {
+    // the user already went elsewhere: leave them there, the destination just gets an unread dot
+    get().set({ chat: get().chat.filter((m) => m.id !== localId) });
+    if (!isLive()) mockStashConversation(sentFrom, mockConversationMessages(sentFrom).filter((m) => m.id !== localId));
+    get().addChat(reply);
+  }
+  toast(`Moved to ${name}`, {
+    description: "Filed with your other chats on that topic.",
+    action: { label: "Undo", onClick: () => void undoMove(reply.id) },
+  });
+}
+
+/** Messages of a conversation (the open one from the store, others from the server / mock store). */
+async function messagesOf(conversationId: string): Promise<ChatMessage[]> {
+  if (get().activeConversation === conversationId && !get().chat.some((m) => m.id.startsWith("local_"))) return get().chat;
+  if (!isLive()) return get().activeConversation === conversationId ? get().chat : mockConversationMessages(conversationId);
+  return [...(await api.chatHistory(conversationId))].sort(byTime);
+}
+
+async function moveMessages(ids: string[], to: string): Promise<void> {
+  if (isLive()) await api.moveMessages(ids, to);
+  else mockMoveMessages(ids, to);
+}
+
+/** Undo an auto-move: the exchange goes back to the chat it was sent from, and so does the user. */
+export async function undoMove(replyId: string): Promise<void> {
+  const chip = get().moveChips[replyId];
+  if (!chip) return;
+  try {
+    let userId = chip.userId && !chip.userId.startsWith("local_") ? chip.userId : null;
+    if (!userId) userId = exchangeUserId(await messagesOf(chip.to), replyId);
+    await moveMessages([userId, replyId].filter((x): x is string => !!x), chip.from);
+    const chips = { ...get().moveChips };
+    delete chips[replyId];
+    get().set({ moveChips: chips });
+    if (isLive()) bumpConversation(chip.from, topicOf(get().conversations.find((c) => c.id === chip.from), get().projects, get().topics), new Date().toISOString(), 2);
+    await openConversation(chip.from, { force: true });
+    void refreshConversations();
+    toast.success("Moved back", { description: "Kept in the chat you sent it from." });
+  } catch (err) {
+    toast.error("Couldn't undo the move", { description: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** "Keep here": the move was right; just drop the chip. */
+export function keepMove(replyId: string) {
+  const chips = { ...get().moveChips };
+  delete chips[replyId];
+  get().set({ moveChips: chips });
+}
+
+/** "Looks like Racing AI — Move there": file this exchange into that topic's chat (the user's click only). */
+export async function acceptSuggestedMove(replyId: string): Promise<void> {
+  const s = get();
+  const from = s.activeConversation;
+  const reply = s.chat.find((m) => m.id === replyId);
+  const sug = reply?.suggest_move;
+  if (!from || !reply || !sug) return;
+  try {
+    let dest = sug.conversation_id ?? null;
+    if (!dest) {
+      dest = s.conversations.find((c) => c.id !== from && topicOf(c, s.projects, s.topics) === sug.topic)?.id ?? null;
+    }
+    if (!dest) {
+      const now = new Date().toISOString();
+      const title = topicTitle(sug.topic);
+      dest = isLive() ? (await api.createConversation({ topic: sug.topic, title })).id : mockId("conv");
+      get().set({
+        conversations: [{ id: dest, title, created_at: now, updated_at: now, message_count: 0, topic: sug.topic }, ...get().conversations],
+      });
+    }
+    const userId = exchangeUserId(await messagesOf(from), replyId);
+    await moveMessages([userId, replyId].filter((x): x is string => !!x), dest);
+    get().set({ moveChips: { ...get().moveChips, [replyId]: { from, to: dest, topic: sug.topic, userId } } });
+    if (isLive()) bumpConversation(dest, sug.topic, new Date().toISOString(), 2);
+    await openConversation(dest, { force: true });
+    void refreshConversations();
+  } catch (err) {
+    toast.error("Couldn't move it", { description: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** Mock: route + file like the server does (sticky project, auto-move on a clear mention, suggestion otherwise). */
+async function mockSend(message: string, conversationId: string, localId: string, hasImage: boolean): Promise<ChatMessage> {
+  const s = get();
+  const topic = topicOf(s.conversations.find((c) => c.id === conversationId), s.projects, s.topics);
+  const isProject = s.projects.some((p) => p.id === topic);
+  mockAnswerQuestions(message);
+  await new Promise((r) => setTimeout(r, 450 + Math.random() * 500));
+  const placement = hasImage ? null : mockPlacement(message, topic, get().projects);
+  const sticky = placement?.kind === "move" ? placement.project.id : isProject ? topic : null;
+  const { reply, agent } = mockReply(message, get().projects, hasImage, Date.now(), sticky);
+  let msg: ChatMessage = { ...reply, conversation_id: conversationId };
+
+  if (placement?.kind === "move") {
+    const target = placement.project;
+    const now = new Date().toISOString();
+    let dest = get().conversations.find((c) => c.topic === target.id)?.id;
+    if (!dest) {
+      dest = mockId("conv");
+      get().set({ conversations: [{ id: dest, title: target.name, created_at: now, updated_at: now, message_count: 0, topic: target.id }, ...get().conversations] });
+    }
+    const echo = get().chat.find((m) => m.id === localId);
+    const userMsg: ChatMessage = {
+      ...(echo ?? { content: message, route: null, provider: null, agent_id: null, handoff_url: null, role: "user" as const, created_at: now }),
+      id: mockId("msg"),
+      conversation_id: dest,
+    };
+    msg = {
+      ...msg,
+      conversation_id: dest,
+      moved: { from_conversation_id: conversationId, to_conversation_id: dest, topic: target.id, reason: `mentions ${target.name}`, confidence: 0.92 },
+    };
+    mockStashConversation(dest, [...mockConversationMessages(dest), userMsg, msg]);
+    bumpConversation(dest, target.id, now, 2, target.name);
+    followMovedReply(msg, conversationId, localId, userMsg.id);
+  } else {
+    if (placement?.kind === "suggest") msg = { ...msg, suggest_move: { topic: placement.project.id, conversation_id: null, label: placement.project.name } };
+    get().addChat(msg);
+  }
+  if (agent) registerMockAgent(agent);
+  return msg;
 }
 
 export async function sendChat(message: string, attachments: ChatAttachment[] = []): Promise<ChatMessage | null> {
@@ -122,9 +391,10 @@ export async function sendChat(message: string, attachments: ChatAttachment[] = 
     return null;
   }
   const now = Date.now();
+  const localId = `local_${now}`;
   const conversationId = await ensureConversation(message || "[image]");
   get().addChat({
-    id: `local_${now}`,
+    id: localId,
     conversation_id: conversationId,
     role: "user",
     content: message || (attachments.length ? "[image]" : ""),
@@ -138,17 +408,12 @@ export async function sendChat(message: string, attachments: ChatAttachment[] = 
   try {
     if (isLive()) {
       const reply = await api.chat({ message, attachments, conversation_id: conversationId });
-      get().addChat(reply);
+      if (reply.conversation_id && reply.conversation_id !== conversationId) followMovedReply(reply, conversationId, localId, null);
+      else get().addChat(reply);
       void refreshConversations(); // picks up the server's title / counts
       return reply;
     }
-    mockAnswerQuestions(message);
-    await new Promise((r) => setTimeout(r, 450 + Math.random() * 500));
-    const { reply, agent } = mockReply(message, get().projects, attachments.length > 0, Date.now());
-    const mockMsg = { ...reply, conversation_id: conversationId };
-    if (agent) registerMockAgent(agent);
-    get().addChat(mockMsg);
-    return mockMsg;
+    return await mockSend(message, conversationId, localId, attachments.length > 0);
   } catch (err) {
     const msg: ChatMessage = {
       id: mockId("err"),

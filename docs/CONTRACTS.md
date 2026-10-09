@@ -231,3 +231,54 @@ REST:
 `ProjectConfig.review_origins: list[str]` (optional) — extra origins (e.g. the real Vercel staging URL) that map to the project.
 WS: everything rides on `ship.updated` (+ `project.updated` for attention). The extension connects to `ws://127.0.0.1:4200/ws`.
 Promote dialog (UI) warns when review.needs_work > 0 or review.unchecked > 0 (doesn't block).
+
+## Topic chats (ChatGPT-style folders, auto-sorting)
+
+Every conversation belongs to a **topic**: a project id (`pantheon`, `racing-ai`, …), `general`, or a user-created custom
+topic (`topic-<slug>`). The sidebar groups chats into topic folders. Users create custom topics themselves — TanayOS
+never auto-creates topics.
+
+Model changes:
+- `Conversation.topic: str` (default "general"). Existing conversations are migrated once: topic = the project that
+  most of its routed user messages targeted (ties/none → "general").
+- `Topic {id, title, kind: "project"|"general"|"custom", color?, created_at}`; projects + general are implicit.
+- `ChatMessage.moved: {from_conversation_id, to_conversation_id, topic, reason, confidence} | null` on the assistant reply
+  when the exchange was filed into another chat. `ChatMessage.suggest_move: {topic, conversation_id?, label} | null` when
+  TanayOS thinks it belongs elsewhere but isn't confident (UI shows a "Move to X" button; nothing moved).
+
+Routing with sticky context (the follow-up fix):
+- The current conversation's topic is the **default project**. A message that doesn't clearly name another project
+  (by id/name/alias/@mention) is routed with `project = topic` (when the topic is a project). The LLM router gets a
+  short system hint: "The current chat is about <Project>. Only pick a different project if the message clearly refers
+  to it." Follow-up detection (yes / do it / …) keeps using the current conversation.
+- `general` chats have no default project.
+
+Placement (POST /api/chat, server side, after routing):
+- target topic = decision.project if set else (current topic if it's custom/general) … general questions asked inside
+  a project chat stay in that project chat (no move) unless they clearly name another project.
+- Move only when the message **clearly** belongs to a different project topic: explicit project mention or rules
+  confidence ≥ 0.85, or LLM with confidence ≥ 0.8 AND the project word/alias appears. Otherwise stay and set
+  `suggest_move` if the LLM picked a different project.
+- Destination = the most recently updated conversation in the target topic; create one ("<Project>") if none.
+  The user message and the assistant reply are saved in the destination; `moved` is set on the reply.
+- Agent completion/push summaries go to the conversation that started the run (unchanged) — which is now a topic chat.
+
+REST:
+| GET | `/topics` | | `Topic[]` (projects, general, custom; with `conversation_count`, `updated_at`) |
+| POST | `/topics` | `{title}` | `Topic` (custom) |
+| PATCH | `/topics/{id}` | `{title}` | custom only |
+| DELETE | `/topics/{id}` | | custom only; its chats move to general |
+| GET | `/conversations?topic=` | | as before, each with `topic` |
+| POST | `/conversations` | `{title?, topic?}` | new chat in that topic |
+| PATCH | `/conversations/{id}` | `{title?, topic?}` | rename / move whole chat |
+| POST | `/chat/move` | `{message_ids: [...], to_conversation_id}` | moves those messages (Undo = move back; "Keep here" = no-op ack) → `{moved: n}` |
+
+Implementation notes (backend):
+- `POST /chat/move` also returns `removed_conversation_ids`: a chat that auto-filing created and that the move left
+  empty (Undo) is deleted. Origins of runs started by moved messages follow them. 404 unknown destination, 422 empty ids.
+- `DELETE /topics/{id}` → `{deleted, moved_to_general}`. PATCH/DELETE on a project/general topic → 400; unknown → 404.
+  `POST/PATCH /conversations` with an unknown topic → 422.
+- Inside a project chat, generic-word aliases of other projects ("dashboard", "sim", "lessons", … see
+  `rules.GENERIC_ALIASES`) don't count as naming that project; ids, names and distinctive aliases do.
+- Follow-ups never move. "yes / do it" right after a general-question aside resolves against the request before it.
+- Unprompted summaries with no recorded origin go to the project's most recent topic chat.

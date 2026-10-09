@@ -689,7 +689,7 @@ class ShipService:
         prompt = rpt.send_back_prompt(cfg, items, note)
         conv = None
         try:
-            conv = self.orch.db.origin_conversation(st.agent_id, st.task_id)
+            conv = self.orch.db.origin_conversation(st.agent_id, st.task_id, topic=cfg.id)
         except Exception:
             pass
         n = len(items)
@@ -725,7 +725,7 @@ class ShipService:
         conv = conversation_id
         if not conv:
             try:  # the conversation that started this run; else the most recently active one
-                conv = self.orch.db.origin_conversation(st.agent_id, st.task_id) or "default"
+                conv = self.orch.db.origin_conversation(st.agent_id, st.task_id, topic=pid) or "default"
             except Exception:
                 conv = "default"
         m = ChatMessage(conversation_id=conv, role="assistant", content=content, provider="system")

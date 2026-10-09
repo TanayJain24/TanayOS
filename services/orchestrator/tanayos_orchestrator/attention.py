@@ -140,7 +140,7 @@ class AttentionService:
         if st is not None and items:
             conv = None
             try:
-                conv = self.orch.db.origin_conversation(st.agent_id, st.task_id)
+                conv = self.orch.db.origin_conversation(st.agent_id, st.task_id, topic=cfg.id)
             except Exception:
                 pass
             for it in items:

@@ -13,6 +13,7 @@ import type { ChatAttachment } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useRailItems } from "@/components/shell/project-rail";
+import { useCurrentTopic } from "./topic-picker";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SLASH = ["/projects", "/agents", "/status", "/start <project> <prompt>", "/stop <agent>", "/usage", "/models"];
@@ -39,6 +40,8 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
   const [images, setImages] = useState<Pending[]>([]);
   const [dragging, setDragging] = useState(false);
   const pending = useStore((s) => s.chatPending);
+  // follow-ups default to the chat's topic (an @mention still overrides)
+  const topic = useCurrentTopic();
   // offline: keep typing, but never send (no fake replies); "connecting" resolves within ~1.5s
   const connMode = useStore((s) => s.mode);
   const offline = connMode === "offline" || connMode === "connecting";
@@ -312,7 +315,9 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
           value={text}
           autoFocus={autoFocus}
           rows={1}
-          placeholder="Message TanayOS…  (/ for commands, @ for projects)"
+          placeholder={
+            topic.kind === "general" ? "Message TanayOS…  (/ for commands, @ for projects)" : `Message ${topic.title}…  (@ to target another project)`
+          }
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={mentionOpen}

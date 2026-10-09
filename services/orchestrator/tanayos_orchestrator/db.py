@@ -78,6 +78,16 @@ CREATE TABLE IF NOT EXISTS chat_origins (  -- which conversation started a task 
     conversation_id TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS topics (  -- user-created custom topics (projects + "general" are implicit)
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    color TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
@@ -117,6 +127,9 @@ CREATE INDEX IF NOT EXISTS rel_dst ON relations(dst_type, dst_id);
 """
 
 NEW_CHAT_TITLE = "New chat"
+GENERAL_TOPIC = "general"
+CUSTOM_TOPIC_PREFIX = "topic-"
+TOPICS_MIGRATION = "topics_v1"
 ACTIVE_AGENT_STATUSES = ("QUEUED", "STARTING", "RUNNING", "WAITING")
 OPEN_TASK_STATUSES = ("TODO", "IN_PROGRESS", "BLOCKED", "WAITING")
 
@@ -140,10 +153,53 @@ class Database:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.executescript(SCHEMA)
+            self._migrate()
 
     def close(self) -> None:
         with self._lock:
             self.conn.close()
+
+    # ---- migrations ----
+    def _columns(self, table: str) -> set[str]:
+        return {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+    def _migrate(self) -> None:
+        """Idempotent: add conversations.topic / auto_created, then (once, recorded in `meta`) file every existing
+        conversation under the project most of its routed user messages targeted (ties / none -> general)."""
+        cols = self._columns("conversations")
+        if "topic" not in cols:
+            self.conn.execute(f"ALTER TABLE conversations ADD COLUMN topic TEXT NOT NULL DEFAULT '{GENERAL_TOPIC}'")
+        if "auto_created" not in cols:  # 1 = created by auto-filing (removed again if an Undo empties it)
+            self.conn.execute("ALTER TABLE conversations ADD COLUMN auto_created INTEGER NOT NULL DEFAULT 0")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS conv_topic ON conversations(topic, updated_at)")
+        if self.conn.execute("SELECT 1 FROM meta WHERE key=?", (TOPICS_MIGRATION,)).fetchone():
+            return
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_conversation_rows()
+            known = {r["id"] for r in self.conn.execute("SELECT id FROM projects").fetchall()}
+            votes: dict[str, dict[str, int]] = {}
+            for r in self.conn.execute("SELECT conversation_id, data FROM chat_messages WHERE role='user'"):
+                try:
+                    route = (json.loads(r["data"]) or {}).get("route") or {}
+                except (TypeError, ValueError):
+                    continue
+                pid = route.get("project") if isinstance(route, dict) else None
+                if not pid or (known and pid not in known):
+                    continue
+                v = votes.setdefault(r["conversation_id"], {})
+                v[pid] = v.get(pid, 0) + 1
+            for conv, v in votes.items():
+                ranked = sorted(v.items(), key=lambda kv: -kv[1])
+                if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+                    continue  # tie -> stays general
+                self.conn.execute("UPDATE conversations SET topic=? WHERE id=? AND topic=?",
+                                  (ranked[0][0], conv, GENERAL_TOPIC))
+            self.conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", (TOPICS_MIGRATION, iso(now())))
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
 
     # ---- low level ----
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
@@ -285,12 +341,17 @@ class Database:
     # ---- conversations ----
     def _conversation_dict(self, row: sqlite3.Row, count: int) -> dict[str, Any]:
         return {"id": row["id"], "title": row["title"], "created_at": row["created_at"],
-                "updated_at": row["updated_at"], "message_count": count}
+                "updated_at": row["updated_at"], "message_count": count,
+                "topic": row["topic"] or GENERAL_TOPIC}
 
-    def create_conversation(self, conversation_id: str, title: str = NEW_CHAT_TITLE) -> dict[str, Any]:
+    def create_conversation(self, conversation_id: str, title: str = NEW_CHAT_TITLE, topic: str = GENERAL_TOPIC,
+                            *, auto_created: bool = False) -> dict[str, Any]:
         ts = iso(now())
-        self.execute("INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at) VALUES (?,?,?,?,?)",
-                     (conversation_id, title, 0 if title == NEW_CHAT_TITLE else 1, ts, ts))
+        self.execute(
+            "INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at,topic,auto_created)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (conversation_id, title, 0 if title == NEW_CHAT_TITLE else 1, ts, ts, topic or GENERAL_TOPIC,
+             1 if auto_created else 0))
         return self.get_conversation(conversation_id)  # type: ignore[return-value]
 
     def _ensure_conversation_rows(self) -> None:
@@ -309,12 +370,105 @@ class Database:
         n = self.one("SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id=?", (conversation_id,))["n"]
         return self._conversation_dict(row, n)
 
-    def list_conversations(self, limit: int = 200) -> list[dict[str, Any]]:
+    def list_conversations(self, limit: int = 200, topic: str | None = None) -> list[dict[str, Any]]:
         self._ensure_conversation_rows()
         counts = {r["conversation_id"]: r["n"] for r in self.query(
             "SELECT conversation_id, COUNT(*) AS n FROM chat_messages GROUP BY conversation_id")}
-        rows = self.query("SELECT * FROM conversations ORDER BY updated_at DESC, rowid DESC LIMIT ?", (limit,))
+        if topic:
+            rows = self.query("SELECT * FROM conversations WHERE topic=? ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                              (topic, limit))
+        else:
+            rows = self.query("SELECT * FROM conversations ORDER BY updated_at DESC, rowid DESC LIMIT ?", (limit,))
         return [self._conversation_dict(r, counts.get(r["id"], 0)) for r in rows]
+
+    def conversation_topic(self, conversation_id: str) -> str:
+        row = self.one("SELECT topic FROM conversations WHERE id=?", (conversation_id,))
+        return (row["topic"] if row is not None else None) or GENERAL_TOPIC
+
+    def latest_conversation_in_topic(self, topic: str, exclude: str | None = None) -> str | None:
+        row = self.one("SELECT id FROM conversations WHERE topic=? AND id IS NOT ? ORDER BY updated_at DESC, rowid DESC"
+                       " LIMIT 1", (topic, exclude))
+        return row["id"] if row is not None else None
+
+    def set_conversation_topic(self, conversation_id: str, topic: str) -> dict[str, Any] | None:
+        if self.get_conversation(conversation_id) is None:
+            return None
+        self.execute("UPDATE conversations SET topic=? WHERE id=?", (topic or GENERAL_TOPIC, conversation_id))
+        return self.get_conversation(conversation_id)
+
+    def move_messages(self, message_ids: list[str], to_conversation_id: str) -> tuple[int, list[str]]:
+        """Re-file messages into another conversation (POST /chat/move). Returns (moved, removed_conversation_ids):
+        a chat that auto-filing created and that is now empty (an Undo) is removed again."""
+        ids = [i for i in dict.fromkeys(message_ids) if i]
+        if not ids:
+            return 0, []
+        moved, sources = 0, set()
+        with self._lock:
+            ph = ",".join("?" * len(ids))
+            rows = self.query(f"SELECT id, conversation_id, created_at, data FROM chat_messages WHERE id IN ({ph})", ids)
+            latest = None
+            for r in rows:
+                if r["conversation_id"] == to_conversation_id:
+                    continue
+                try:
+                    data = json.loads(r["data"])
+                    data["conversation_id"] = to_conversation_id
+                    data_s = json.dumps(data)
+                except (TypeError, ValueError):
+                    data, data_s = {}, r["data"]
+                agent_id = data.get("agent_id") if isinstance(data, dict) else None
+                if agent_id:  # summaries for a run this message started follow the message
+                    arow = self.one("SELECT task_id FROM agents WHERE id=?", (agent_id,))
+                    refs = [agent_id] + ([arow["task_id"]] if arow is not None and arow["task_id"] else [])
+                    for ref in refs:
+                        self.execute("UPDATE chat_origins SET conversation_id=? WHERE ref_id=? AND conversation_id=?",
+                                     (to_conversation_id, ref, r["conversation_id"]))
+                self.execute("UPDATE chat_messages SET conversation_id=?, data=? WHERE id=?",
+                             (to_conversation_id, data_s, r["id"]))
+                sources.add(r["conversation_id"])
+                moved += 1
+                latest = max(latest or r["created_at"], r["created_at"])
+            if latest:
+                self.execute("UPDATE conversations SET updated_at=? WHERE id=? AND updated_at < ?",
+                             (latest, to_conversation_id, latest))
+            removed = []
+            for src in sources:
+                left = self.one("SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id=?", (src,))["n"]
+                row = self.one("SELECT auto_created FROM conversations WHERE id=?", (src,))
+                if left == 0 and row is not None and row["auto_created"]:
+                    self.execute("DELETE FROM conversations WHERE id=?", (src,))
+                    self.execute("UPDATE chat_origins SET conversation_id=? WHERE conversation_id=?",
+                                 (to_conversation_id, src))
+                    removed.append(src)
+        return moved, removed
+
+    # ---- topics ----
+    def custom_topics(self) -> list[sqlite3.Row]:
+        return self.query("SELECT * FROM topics ORDER BY created_at, rowid")
+
+    def custom_topic(self, topic_id: str) -> sqlite3.Row | None:
+        return self.one("SELECT * FROM topics WHERE id=?", (topic_id,))
+
+    def create_topic(self, topic_id: str, title: str, color: str | None = None) -> sqlite3.Row:
+        self.execute("INSERT INTO topics(id,title,color,created_at) VALUES (?,?,?,?)", (topic_id, title, color, iso(now())))
+        return self.custom_topic(topic_id)  # type: ignore[return-value]
+
+    def rename_topic(self, topic_id: str, title: str) -> sqlite3.Row | None:
+        self.execute("UPDATE topics SET title=? WHERE id=?", (title, topic_id))
+        return self.custom_topic(topic_id)
+
+    def delete_topic(self, topic_id: str) -> int:
+        """Delete a custom topic; its chats move to general. Returns how many chats moved."""
+        with self._lock:
+            n = self.execute("UPDATE conversations SET topic=? WHERE topic=?", (GENERAL_TOPIC, topic_id)).rowcount
+            self.execute("DELETE FROM topics WHERE id=?", (topic_id,))
+        return n
+
+    def topic_stats(self) -> dict[str, tuple[int, str | None]]:
+        """{topic: (conversation_count, latest updated_at)}"""
+        self._ensure_conversation_rows()
+        return {r["topic"]: (r["n"], r["u"]) for r in self.query(
+            "SELECT topic, COUNT(*) AS n, MAX(updated_at) AS u FROM conversations GROUP BY topic")}
 
     def rename_conversation(self, conversation_id: str, title: str) -> dict[str, Any] | None:
         if self.get_conversation(conversation_id) is None:
@@ -345,13 +499,18 @@ class Database:
             self.execute("INSERT OR REPLACE INTO chat_origins(ref_id,conversation_id,created_at) VALUES (?,?,?)",
                          (ref_id, conversation_id, iso(now())))
 
-    def origin_conversation(self, *ref_ids: str | None) -> str | None:
-        """Conversation that started the given agent/task ids (first match); else the most recently updated one."""
+    def origin_conversation(self, *ref_ids: str | None, topic: str | None = None) -> str | None:
+        """Conversation that started the given agent/task ids (first match); else the most recently updated chat in
+        `topic` (the project), else the most recently updated one."""
         for ref in ref_ids:
             if ref:
                 row = self.one("SELECT conversation_id FROM chat_origins WHERE ref_id=?", (ref,))
                 if row is not None:
                     return row["conversation_id"]
+        if topic:
+            conv = self.latest_conversation_in_topic(topic)
+            if conv:
+                return conv
         row = self.one("SELECT id FROM conversations ORDER BY updated_at DESC, rowid DESC LIMIT 1")
         return row["id"] if row is not None else None
 

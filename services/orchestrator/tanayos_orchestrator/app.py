@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -23,6 +24,7 @@ from tanayos_core.models import (
     ProjectConfig,
     ProjectStatus,
     Task,
+    Topic,
     UsageRecord,
     new_id,
 )
@@ -38,6 +40,7 @@ from .app_helpers import (
     usage_summary,
 )
 from .chat import ChatService
+from .db import CUSTOM_TOPIC_PREFIX, GENERAL_TOPIC
 from .settings import load_settings
 from .ship import ShipError, ship_enabled
 from .state import Orchestrator
@@ -585,26 +588,137 @@ async def chat_history(request: Request, conversation_id: str = "default", limit
     return O(request).db.chat_history(conversation_id, limit)
 
 
+class ChatMoveBody(BaseModel):
+    message_ids: list[str]
+    to_conversation_id: str
+
+
+@app.post("/api/chat/move")
+async def chat_move(body: ChatMoveBody, request: Request) -> dict[str, Any]:
+    """Re-file messages into another chat (Undo of an auto-move = move them back; "Keep here" needs no call).
+    An auto-created chat left empty by the move is removed (listed in `removed_conversation_ids`)."""
+    db = O(request).db
+    if not body.message_ids:
+        raise HTTPException(422, "message_ids must not be empty")
+    if db.get_conversation(body.to_conversation_id) is None:
+        raise HTTPException(404, f"conversation {body.to_conversation_id!r} not found")
+    moved, removed = db.move_messages(body.message_ids, body.to_conversation_id)
+    return {"moved": moved, "removed_conversation_ids": removed}
+
+
+# ------------------------------------------------------------------ topics
+
+def _topic_exists(orch: Orchestrator, topic: str) -> bool:
+    return topic == GENERAL_TOPIC or orch.project_config(topic) is not None or orch.db.custom_topic(topic) is not None
+
+
+def _check_topic(orch: Orchestrator, topic: str | None) -> str:
+    t = (topic or "").strip() or GENERAL_TOPIC
+    if not _topic_exists(orch, t):
+        raise HTTPException(422, f"unknown topic {t!r}")
+    return t
+
+
+def _topics(orch: Orchestrator) -> list[Topic]:
+    stats = orch.db.topic_stats()
+
+    def mk(tid: str, title: str, kind: str, color: str | None = None, created_at: Any = None) -> Topic:
+        n, upd = stats.pop(tid, (0, None))
+        return Topic(id=tid, title=title, kind=kind, color=color, created_at=created_at,  # type: ignore[arg-type]
+                     conversation_count=n, updated_at=upd)
+
+    out = [mk(GENERAL_TOPIC, "General", "general")]
+    for cfg in orch.project_configs():
+        row = orch.db.project_row(cfg.id)
+        out.append(mk(cfg.id, cfg.name, "project", cfg.color, row["created_at"] if row else None))
+    for r in orch.db.custom_topics():
+        out.append(mk(r["id"], r["title"], "custom", r["color"], r["created_at"]))
+    for tid in list(stats):  # chats filed under a project that no longer exists: keep them visible
+        out.append(mk(tid, tid, "project"))
+    return out
+
+
+def _slug(title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "topic"
+
+
+class TopicBody(BaseModel):
+    title: str
+    color: str | None = None
+
+
+def _custom_or_error(orch: Orchestrator, topic_id: str) -> None:
+    if orch.db.custom_topic(topic_id) is not None:
+        return
+    if _topic_exists(orch, topic_id):
+        raise HTTPException(400, f"{topic_id!r} is a built-in topic; only custom topics can be changed")
+    raise HTTPException(404, f"topic {topic_id!r} not found")
+
+
+@app.get("/api/topics", response_model=list[Topic])
+async def topics_list(request: Request):
+    """General, every project, then custom topics; each with conversation_count and updated_at."""
+    return _topics(O(request))
+
+
+@app.post("/api/topics", response_model=Topic)
+async def topics_create(body: TopicBody, request: Request):
+    orch = O(request)
+    title = body.title.strip()[:80]
+    if not title:
+        raise HTTPException(422, "title must not be empty")
+    base = CUSTOM_TOPIC_PREFIX + _slug(title)
+    tid, i = base, 2
+    while _topic_exists(orch, tid):
+        tid, i = f"{base}-{i}", i + 1
+    orch.db.create_topic(tid, title, body.color)
+    return next(t for t in _topics(orch) if t.id == tid)
+
+
+@app.patch("/api/topics/{topic_id}", response_model=Topic)
+async def topics_patch(topic_id: str, body: TopicBody, request: Request):
+    orch = O(request)
+    _custom_or_error(orch, topic_id)
+    title = body.title.strip()[:80]
+    if not title:
+        raise HTTPException(422, "title must not be empty")
+    orch.db.rename_topic(topic_id, title)
+    return next(t for t in _topics(orch) if t.id == topic_id)
+
+
+@app.delete("/api/topics/{topic_id}")
+async def topics_delete(topic_id: str, request: Request) -> dict[str, Any]:
+    orch = O(request)
+    _custom_or_error(orch, topic_id)
+    n = orch.db.delete_topic(topic_id)
+    return {"deleted": topic_id, "moved_to_general": n}
+
+
 # ------------------------------------------------------------------ conversations
 
 class ConversationCreateBody(BaseModel):
     title: str | None = None
+    topic: str | None = None
 
 
 class ConversationPatchBody(BaseModel):
-    title: str
+    title: str | None = None
+    topic: str | None = None
 
 
 @app.get("/api/conversations")
-async def conversations_list(request: Request, limit: int = Query(200, ge=1, le=1000)) -> list[dict[str, Any]]:
-    """[{id, title, created_at, updated_at, message_count}], most recently updated first."""
-    return O(request).db.list_conversations(limit)
+async def conversations_list(request: Request, limit: int = Query(200, ge=1, le=1000),
+                             topic: str | None = None) -> list[dict[str, Any]]:
+    """[{id, title, created_at, updated_at, message_count, topic}], most recently updated first."""
+    return O(request).db.list_conversations(limit, topic=topic or None)
 
 
 @app.post("/api/conversations")
 async def conversations_create(request: Request, body: ConversationCreateBody | None = None) -> dict[str, Any]:
+    orch = O(request)
     title = ((body.title if body else None) or "").strip() or "New chat"
-    return O(request).db.create_conversation(new_id("conv"), title[:120])
+    topic = _check_topic(orch, body.topic if body else None)
+    return orch.db.create_conversation(new_id("conv"), title[:120], topic)
 
 
 @app.get("/api/conversations/{conversation_id}")
@@ -617,10 +731,20 @@ async def conversations_get(conversation_id: str, request: Request) -> dict[str,
 
 @app.patch("/api/conversations/{conversation_id}")
 async def conversations_patch(conversation_id: str, body: ConversationPatchBody, request: Request) -> dict[str, Any]:
-    title = body.title.strip()
-    if not title:
+    orch = O(request)
+    if body.title is None and body.topic is None:
+        raise HTTPException(422, "nothing to change (title or topic)")
+    title = body.title.strip() if body.title is not None else None
+    if title is not None and not title:
         raise HTTPException(422, "title must not be empty")
-    conv = O(request).db.rename_conversation(conversation_id, title[:120])
+    topic = _check_topic(orch, body.topic) if body.topic is not None else None
+    if orch.db.get_conversation(conversation_id) is None:
+        raise HTTPException(404, f"conversation {conversation_id!r} not found")
+    conv = None
+    if title is not None:
+        conv = orch.db.rename_conversation(conversation_id, title[:120])
+    if topic is not None:
+        conv = orch.db.set_conversation_topic(conversation_id, topic)
     if conv is None:
         raise HTTPException(404, f"conversation {conversation_id!r} not found")
     return conv

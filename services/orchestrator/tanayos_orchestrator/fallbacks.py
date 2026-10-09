@@ -61,8 +61,12 @@ class FallbackRouter:
     name = "fallback:keywords"
 
     async def route(self, message: str, projects: list[ProjectConfig], *, has_image: bool = False,
-                    history: list[tuple[str, str]] | None = None) -> RouterDecision:
+                    history: list[tuple[str, str]] | None = None,
+                    current_project: str | None = None) -> RouterDecision:
         project = match_project(message, projects)
+        if project is None and current_project and any(p.id == current_project for p in projects):
+            if _CODING.search(message):
+                project = current_project  # sticky: a coding request inside a project chat is about that project
         skills: list[str] = []
         if project:
             skills = next((p.skills for p in projects if p.id == project), [])

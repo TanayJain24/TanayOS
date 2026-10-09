@@ -354,6 +354,33 @@ class ChatRequest(BaseModel):
     conversation_id: str = "default"
 
 
+class ChatMove(BaseModel):
+    """Set on an assistant reply when the exchange was filed into another (topic) chat."""
+    from_conversation_id: str
+    to_conversation_id: str
+    topic: str
+    reason: str = ""
+    confidence: float = 0.0
+
+
+class ChatSuggestMove(BaseModel):
+    """TanayOS thinks the exchange belongs to another topic but isn't sure: the UI offers a "Move to X" button."""
+    topic: str
+    conversation_id: str | None = None  # most recent chat in that topic, if any
+    label: str = ""
+
+
+class Topic(BaseModel):
+    """Sidebar folder. Projects and "general" are implicit; custom topics are user-created (id "topic-<slug>")."""
+    id: str
+    title: str
+    kind: Literal["project", "general", "custom"]
+    color: str | None = None
+    created_at: datetime | None = None
+    conversation_count: int = 0
+    updated_at: datetime | None = None  # most recently updated chat in the topic
+
+
 class ChatMessage(BaseModel):
     id: str = Field(default_factory=lambda: new_id("msg"))
     conversation_id: str = "default"
@@ -366,6 +393,8 @@ class ChatMessage(BaseModel):
     handoff_url: str | None = None  # e.g. "https://chatgpt.com/" when we hand off to ChatGPT
     suggested_command: str | None = None  # e.g. "/start pantheon fix X": UI shows a button that sends it
     suggested_label: str | None = None  # button text, e.g. "Start Claude on Pantheon"
+    moved: ChatMove | None = None  # the exchange was filed into another chat (UI: Undo / Keep here)
+    suggest_move: ChatSuggestMove | None = None  # not confident: UI shows "Move to X"
 
 
 # ---------- Usage ----------

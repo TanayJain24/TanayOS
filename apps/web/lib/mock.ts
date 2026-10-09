@@ -18,6 +18,7 @@ import type {
   Task,
   TanayEvent,
   Conversation,
+  Topic,
 } from "./types";
 
 const iso = (t: number) => new Date(t).toISOString();
@@ -351,7 +352,12 @@ export function mockChat(now: number): ChatMessage[] {
 export function mockConversations(
   now: number,
   statusChat: ChatMessage[],
-): { conversations: Conversation[]; messages: Record<string, ChatMessage[]>; agentConversations: Record<string, string> } {
+): {
+  conversations: Conversation[];
+  messages: Record<string, ChatMessage[]>;
+  agentConversations: Record<string, string>;
+  topics: Topic[];
+} {
   const DAY = 24 * HOUR;
   const msg = (conv: string, id: string, role: ChatMessage["role"], content: string, ago: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
     id,
@@ -389,6 +395,45 @@ export function mockConversations(
         { provider: "system", route: route("coding_task", "pantheon", "claude_code") },
       ),
     ],
+    c_pantheon2: [
+      msg("c_pantheon2", "msg_p21", "user", "the lesson card overflows on mobile in pantheon, can you look", 2 * HOUR),
+      msg("c_pantheon2", "msg_p22", "assistant", "The card's title row has `whitespace-nowrap` and a fixed `min-w-[340px]`. On a 375px viewport that pushes the CTA off-screen — dropping the min width and letting the title wrap fixes it.", 2 * HOUR - 3000, {
+        provider: "ollama",
+        route: route("general_question", "pantheon", "local"),
+      }),
+      msg("c_pantheon2", "msg_p23", "user", "ok do it", 2 * HOUR - 60_000),
+      msg("c_pantheon2", "msg_p24", "assistant", "Started a Claude Code agent on **Pantheon** for the lesson card overflow.", 2 * HOUR - 62_000, {
+        route: route("coding_task", "pantheon", "claude_code"),
+      }),
+    ],
+    c_pantheon3: [
+      msg("c_pantheon3", "msg_p31", "user", "what should the drill timer say when time runs out?", 3 * DAY),
+      msg("c_pantheon3", "msg_p32", "assistant", "Keep it short and neutral: **“Time — finish your sentence.”** PF judges expect a grace sentence, so it shouldn't feel like a hard cut.", 3 * DAY - 4000, {
+        provider: "gemini",
+        route: route("general_question", "pantheon", "external"),
+      }),
+    ],
+    c_racing2: [
+      msg("c_racing2", "msg_r21", "user", "the ai opponent is way too good on hard, ideas?", 2 * DAY),
+      msg("c_racing2", "msg_r22", "assistant", "Cap its look-ahead to ~0.6s on hard, add a little steering noise, and let it brake 5–10% early into hairpins. That keeps it fast but beatable.", 2 * DAY - 4000, {
+        provider: "ollama",
+        route: route("general_question", "racing-ai", "local"),
+      }),
+    ],
+    c_general2: [
+      msg("c_general2", "msg_g21", "user", "zustand vs redux for a small dashboard?", 5 * HOUR),
+      msg("c_general2", "msg_g22", "assistant", "Zustand. One store file, no providers or reducers, selectors keep re-renders tight. Redux Toolkit only pays off with a big team or heavy middleware needs.", 5 * HOUR - 3000, {
+        provider: "ollama",
+        route: route("general_question", null, "local"),
+      }),
+    ],
+    c_habit: [
+      msg("c_habit", "msg_h1", "user", "MVP scope for a habit tracker app — what's the smallest useful version?", DAY + 5 * HOUR),
+      msg("c_habit", "msg_h2", "assistant", "1. Add a habit (name + days of week)\n2. Tap to check off today\n3. Streak count per habit\n4. Local reminders\n\nSkip accounts, social and charts for v1.", DAY + 5 * HOUR - 5000, {
+        provider: "gemini",
+        route: route("general_question", null, "external"),
+      }),
+    ],
     c_rov: [
       msg("c_rov", "msg_v1", "user", "why does the opencv build fail on the rov pi?", 4 * DAY),
       msg("c_rov", "msg_v2", "assistant", "The arm64 wheel for `opencv-python` 4.10 isn't published for Python 3.13. Pin 3.12 or build from source with `-DWITH_FFMPEG=OFF`.", 4 * DAY - 4000, {
@@ -404,20 +449,26 @@ export function mockConversations(
       }),
     ],
   };
-  const conv = (id: string, title: string): Conversation => {
+  const conv = (id: string, title: string, topic: string): Conversation => {
     const list = messages[id];
-    return { id, title, created_at: list[0].created_at, updated_at: list[list.length - 1].created_at, message_count: list.length };
+    return { id, title, topic, created_at: list[0].created_at, updated_at: list[list.length - 1].created_at, message_count: list.length };
   };
   return {
     conversations: [
-      conv("c_status", "Status check"),
-      conv("c_racing", "Fix the 3D race against the AI"),
-      conv("c_pantheon", "Pantheon Supabase bug sweep"),
-      conv("c_rov", "OpenCV build fails on the ROV Pi"),
-      conv("c_gens", "Reward function ideas"),
+      conv("c_status", "Status check", "general"),
+      conv("c_general2", "Zustand vs Redux", "general"),
+      conv("c_racing", "Fix the 3D race against the AI", "racing-ai"),
+      conv("c_racing2", "AI opponent too strong on hard", "racing-ai"),
+      conv("c_pantheon", "Pantheon Supabase bug sweep", "pantheon"),
+      conv("c_pantheon2", "Lesson card overflow on mobile", "pantheon"),
+      conv("c_pantheon3", "Drill timer copy", "pantheon"),
+      conv("c_habit", "Habit tracker MVP scope", "topic-habit-tracker-app"),
+      conv("c_rov", "OpenCV build fails on the ROV Pi", "rov"),
+      conv("c_gens", "Reward function ideas", "racing-generations"),
     ],
     messages,
     agentConversations: { agt_rac01: "c_racing", agt_pan01: "c_pantheon", agt_tos02: "c_status" },
+    topics: [{ id: "topic-habit-tracker-app", title: "Habit Tracker App", kind: "custom", created_at: iso(now - 3 * DAY) }],
   };
 }
 
@@ -443,10 +494,14 @@ export function mockReply(
   projects: Project[],
   hasImage: boolean,
   now: number,
+  /** The current chat's project (sticky context): used when the message names no other project. */
+  defaultProject: string | null = null,
 ): { reply: ChatMessage; agent: Agent | null } {
   const lower = message.toLowerCase();
   const project =
-    projects.find((p) => [p.id, p.name.toLowerCase(), ...p.aliases].some((a) => lower.includes(a.toLowerCase()))) ?? null;
+    projects.find((p) => [p.id, p.name.toLowerCase(), ...p.aliases].some((a) => lower.includes(a.toLowerCase()))) ??
+    projects.find((p) => p.id === defaultProject) ??
+    null;
   const base = {
     id: mockId("msg"),
     conversation_id: "default",
@@ -981,4 +1036,28 @@ export const PANTHEON_TASK = "check supabase for all the bugs and fix them";
 
 export function emptyProgress(): AgentProgress {
   return { todos: [], done: 0, total: 0, percent: null, current: "Reading project…", subagents: [], tool_calls: 0 };
+}
+
+/**
+ * Mock placement (the server does this after routing): a message that clearly names another project (by id, name or
+ * @mention) is filed into that project's chat; one that only matches an alias gets a "Move there?" suggestion.
+ */
+export function mockPlacement(
+  message: string,
+  currentTopic: string,
+  projects: Project[],
+): { kind: "move" | "suggest"; project: Project } | null {
+  const text = message.toLowerCase();
+  if (text.startsWith("/")) return null;
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const has = (w: string) => w.length > 1 && new RegExp(`(^|[^a-z0-9-])@?${esc(w.toLowerCase())}($|[^a-z0-9-])`).test(text);
+  const strong = projects.find((p) => p.id !== currentTopic && (has(p.id) || has(p.name)));
+  if (strong) {
+    // "pantheon vs racing ai" while in Pantheon: mentioning the current project too means it stays
+    const current = projects.find((p) => p.id === currentTopic);
+    if (current && (has(current.id) || has(current.name))) return null;
+    return { kind: "move", project: strong };
+  }
+  const weak = projects.find((p) => p.id !== currentTopic && p.aliases.some((a) => a.length > 3 && has(a)));
+  return weak ? { kind: "suggest", project: weak } : null;
 }

@@ -11,13 +11,16 @@ from typing import Any, get_args
 from tanayos_core.models import Intent, ProjectConfig, RouterDecision, UsageRecord
 
 from .ollama import OllamaError, OllamaProvider
-from .rules import CONFIDENT, apply_rules, best_project, enforce_change_requests, make_decision
+from .rules import CONFIDENT, apply_rules, enforce_change_requests, make_decision, mentioned_project
 from .settings import Settings, coerce_settings
 
 UsageSink = Callable[[UsageRecord], Awaitable[None]]
 History = Sequence[tuple[str, str]]  # [(role, text)] oldest first; role is "user" | "assistant"
 HISTORY_NOTE = "Earlier conversation (resolve references like 'that', 'it', 'yes' using it):"
 HISTORY_CHARS = 200
+CURRENT_HINT = "The current chat is about {name} ({id}). Only pick a different project if the message clearly refers to it."
+# intents that inherit the chat's project when the message names none
+STICKY_INTENTS = ("coding_task", "simple_question", "research", "file_organization", "command", "image_question")
 INTENTS: list[str] = list(get_args(Intent))
 _STATEY = re.compile(r"\b(my|the|active|running)\s+(agents?|tasks?)\b|\b(agents?|tasks?)\b.*\b(running|blocked|active|doing|status)\b", re.I)
 
@@ -82,18 +85,28 @@ class HybridRouter:
 
     async def route(
         self, message: str, projects: list[ProjectConfig], *, has_image: bool = False,
-        history: History | None = None,
+        history: History | None = None, current_project: str | ProjectConfig | None = None,
     ) -> RouterDecision:
-        """`history`: earlier turns of this conversation, oldest first (only used by the LLM step)."""
-        rules = apply_rules(message, projects, has_image=has_image)
+        """`history`: earlier turns of this conversation, oldest first (only used by the LLM step).
+        `current_project`: the project of the chat the message was typed in. Messages that don't clearly name another
+        project stay on it (follow-ups like "and make the buttons bigger too")."""
+        current = self._resolve(current_project, projects)
+        rules = apply_rules(message, projects, has_image=has_image, current_project=current)
         if rules.confidence >= CONFIDENT:
             return rules
 
-        llm = await self._ask_llm(message, projects, has_image=has_image, history=history)
+        llm = await self._ask_llm(message, projects, has_image=has_image, history=history, current=current)
         if llm is not None:
-            return llm if has_image else enforce_change_requests(llm, message, projects)
-        fb = self._fallback(message, projects, rules, has_image=has_image)
-        return fb if has_image else enforce_change_requests(fb, message, projects)
+            return llm if has_image else enforce_change_requests(llm, message, projects, current)
+        fb = self._fallback(message, projects, rules, has_image=has_image, current=current)
+        return fb if has_image else enforce_change_requests(fb, message, projects, current)
+
+    @staticmethod
+    def _resolve(current: str | ProjectConfig | None, projects: list[ProjectConfig]) -> ProjectConfig | None:
+        if current is None:
+            return None
+        cid = current.id if isinstance(current, ProjectConfig) else str(current)
+        return next((p for p in projects if p.id == cid), None)
 
     async def warm(self, projects: list[ProjectConfig]) -> None:
         """Load the model and prime Ollama's prompt cache with the (fixed) system prompt + examples,
@@ -105,7 +118,8 @@ class HybridRouter:
             print(f"[model-router] warm-up skipped: {exc!r}")
 
     def _messages(
-        self, message: str, projects: list[ProjectConfig], history: History | None = None
+        self, message: str, projects: list[ProjectConfig], history: History | None = None,
+        current: ProjectConfig | None = None,
     ) -> list[dict[str, Any]]:
         # Fixed prefix first (system + few-shot) so Ollama's prompt cache covers it; history goes after.
         msgs: list[dict[str, Any]] = [
@@ -119,6 +133,8 @@ class HybridRouter:
             msgs.append({"role": "system", "content": HISTORY_NOTE})
             msgs.extend(turns)
             msgs.append({"role": "system", "content": "Now classify the latest message:"})
+        if current is not None:  # after the cached prefix (and history), right before the message
+            msgs.append({"role": "system", "content": CURRENT_HINT.format(name=current.name, id=current.id)})
         msgs.append({"role": "user", "content": message[:1500]})
         return msgs
 
@@ -139,9 +155,10 @@ class HybridRouter:
 
     # ---- llm ----
     async def _ask_llm(
-        self, message: str, projects: list[ProjectConfig], *, has_image: bool, history: History | None = None
+        self, message: str, projects: list[ProjectConfig], *, has_image: bool, history: History | None = None,
+        current: ProjectConfig | None = None,
     ) -> RouterDecision | None:
-        msgs = self._messages(message, projects, history)
+        msgs = self._messages(message, projects, history, current)
         t0 = time.perf_counter()
         try:
             raw = await self.provider.classify_messages(msgs, _schema(projects))
@@ -153,10 +170,11 @@ class HybridRouter:
             return None
         self.last_llm_latency_ms = int((time.perf_counter() - t0) * 1000)
         await self._record_usage()
-        return self._validate(raw, message, projects, has_image=has_image)
+        return self._validate(raw, message, projects, has_image=has_image, current=current)
 
     def _validate(
-        self, raw: dict, message: str, projects: list[ProjectConfig], *, has_image: bool
+        self, raw: dict, message: str, projects: list[ProjectConfig], *, has_image: bool,
+        current: ProjectConfig | None = None,
     ) -> RouterDecision | None:
         intent = str(raw.get("intent", "")).strip()
         if intent not in INTENTS:
@@ -165,9 +183,15 @@ class HybridRouter:
         pid = str(raw.get("project") or "none").strip().lower()
         project = by_id.get(pid)
         # Prefer a project literally mentioned in the message over the model's guess.
-        mentioned = best_project(message, projects)
+        mentioned = mentioned_project(message, projects, current)
         if mentioned is not None:
             project = mentioned
+        elif current is not None:
+            if project is None and (intent in STICKY_INTENTS or has_image):
+                project = current  # sticky: the chat's project
+            elif intent == "general_question" and project is not None and project.id == current.id:
+                project = None  # "what's the capital of france" in a project chat: no project forced on it
+            # a *different* unnamed project is kept: the chat suggests moving there (it never moves on its own)
         try:
             conf = max(0.0, min(1.0, float(raw.get("confidence", 0.7))))
         except (TypeError, ValueError):
@@ -202,9 +226,13 @@ class HybridRouter:
 
     # ---- fallback ----
     def _fallback(
-        self, message: str, projects: list[ProjectConfig], rules: RouterDecision, *, has_image: bool
+        self, message: str, projects: list[ProjectConfig], rules: RouterDecision, *, has_image: bool,
+        current: ProjectConfig | None = None,
     ) -> RouterDecision:
-        project = best_project(message, projects)
+        named = mentioned_project(message, projects, current)
+        project = named or current
+        if named is None and current is not None and rules.intent == "general_question" and rules.confidence >= 0.85:
+            project = None  # clearly general (math) even inside a project chat
         if has_image:
             intent = "image_question"
         elif rules.intent in ("coding_task", "research", "file_organization", "command") and rules.confidence >= 0.6:

@@ -17,6 +17,7 @@ import type {
   ShipState,
   Task,
   TanayEvent,
+  Topic,
 } from "./types";
 
 export class ApiError extends Error {
@@ -150,10 +151,21 @@ export const api = {
   chat: (body: ChatRequest) =>
     request<ChatMessage>("/chat", { method: "POST", body: json(body), timeoutMs: 180000 }),
   conversations: () => request<Conversation[]>("/conversations"),
-  createConversation: (title?: string) =>
-    request<Pick<Conversation, "id" | "title"> & Partial<Conversation>>("/conversations", { method: "POST", body: json(title ? { title } : {}) }),
+  createConversation: (body: { title?: string; topic?: string } = {}) =>
+    request<Pick<Conversation, "id" | "title"> & Partial<Conversation>>("/conversations", { method: "POST", body: json(body) }),
   renameConversation: (id: string, title: string) =>
     request<Partial<Conversation>>(`/conversations/${encodeURIComponent(id)}`, { method: "PATCH", body: json({ title }) }),
+  /** Move a whole chat into another topic folder. */
+  setConversationTopic: (id: string, topic: string) =>
+    request<Partial<Conversation>>(`/conversations/${encodeURIComponent(id)}`, { method: "PATCH", body: json({ topic }) }),
+  /** Move individual messages (an auto-filed exchange) into another conversation. */
+  moveMessages: (messageIds: string[], toConversationId: string) =>
+    request<{ moved: number }>("/chat/move", { method: "POST", body: json({ message_ids: messageIds, to_conversation_id: toConversationId }) }),
+
+  topics: () => request<Topic[]>("/topics"),
+  createTopic: (title: string) => request<Topic>("/topics", { method: "POST", body: json({ title }) }),
+  renameTopic: (id: string, title: string) => request<Topic>(`/topics/${encodeURIComponent(id)}`, { method: "PATCH", body: json({ title }) }),
+  deleteTopic: (id: string) => request<unknown>(`/topics/${encodeURIComponent(id)}`, { method: "DELETE" }),
   deleteConversation: (id: string) => request<unknown>(`/conversations/${encodeURIComponent(id)}`, { method: "DELETE" }),
   chatHistory: (conversationId = "default", limit = 200) =>
     request<ChatMessage[]>(`/chat/history?conversation_id=${encodeURIComponent(conversationId)}&limit=${limit}`),

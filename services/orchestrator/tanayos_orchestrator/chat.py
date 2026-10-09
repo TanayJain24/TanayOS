@@ -7,22 +7,26 @@ import asyncio
 import inspect
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from tanayos_core.models import (
     Agent,
     ChatMessage,
+    ChatMove,
     ChatRequest,
+    ChatSuggestMove,
     Event,
     Project,
     ProjectConfig,
     RouterDecision,
     Task,
+    new_id,
     now,
 )
 
 from . import fallbacks
-from .db import start_of_today_utc
+from .db import GENERAL_TOPIC, start_of_today_utc
 from .state import Orchestrator
 
 try:  # the router package owns the phrasing rules; keep chat working if it's unavailable
@@ -54,6 +58,18 @@ HELP = """**Commands**
 - `/models` — available models and today's counts"""
 
 SLASH = re.compile(r"^\s*/(\w+)\b\s*(.*)$", re.S)
+
+# Placement (docs/CONTRACTS.md "Topic chats"): only *clear* other-project messages are filed elsewhere.
+MOVE_RULES_CONFIDENCE = 0.85
+MOVE_LLM_CONFIDENCE = 0.8
+
+
+@dataclass
+class Placement:
+    conversation_id: str  # where the exchange is saved
+    moved: ChatMove | None = None
+    suggest_move: ChatSuggestMove | None = None
+    created: bool = False  # destination chat was created for this message
 
 
 # ---------------------------------------------------------------- formatting
@@ -283,6 +299,11 @@ def conversation_title(message: str, max_words: int = 6, max_len: int = 48) -> s
 
 # ---------------------------------------------------------------- handlers
 
+_REFERS_BACK = re.compile(
+    r"\b(the\s+same|same\s+(thing|for|on|as)|also|too|as\s+well|again|that|this|those|these|it|them|another|other\s+(one|page))\b",
+    re.I)
+
+
 class ChatService:
     def __init__(self, orch: Orchestrator) -> None:
         self.orch = orch
@@ -292,17 +313,25 @@ class ChatService:
         return ChatMessage(conversation_id=req.conversation_id, role="assistant", content=content, **kw)
 
     async def handle(self, req: ChatRequest) -> ChatMessage:
+        topic = self._topic(req.conversation_id)
         user = ChatMessage(conversation_id=req.conversation_id, role="user", content=req.message)
+        place: Placement | None = None
         try:
-            reply, decision = await self._dispatch(req)
+            reply, decision, place = await self._dispatch(req, topic)
         except Exception as exc:
             log.exception("chat failed")
             reply, decision = self._reply(req, f"Something went wrong handling that: `{exc!r}`"), None
+        place = place or Placement(req.conversation_id)
+        dest = place.conversation_id
+        user.conversation_id = dest
+        reply.conversation_id = dest
+        reply.moved = place.moved
+        reply.suggest_move = place.suggest_move
         if decision is not None:
             user.route = decision
         try:
-            if req.message.strip() and not self.orch.db.chat_history(req.conversation_id, limit=1):
-                self.orch.db.auto_title_conversation(req.conversation_id, conversation_title(req.message))
+            if req.message.strip() and not self.orch.db.chat_history(dest, limit=1):
+                self.orch.db.auto_title_conversation(dest, conversation_title(req.message))
         except Exception as exc:
             log.error("could not title conversation: %r", exc)
         self.orch.db.save_chat(user)
@@ -317,6 +346,51 @@ class ChatService:
             )
         await self._update_attention(decision, reply)
         return reply
+
+    # ---- topics / placement
+    def _topic(self, conversation_id: str) -> str:
+        try:
+            return self.orch.db.conversation_topic(conversation_id)
+        except Exception as exc:
+            log.error("could not read conversation topic: %r", exc)
+            return GENERAL_TOPIC
+
+    def _topic_project(self, topic: str) -> ProjectConfig | None:
+        return self.orch.project_config(topic) if topic and topic != GENERAL_TOPIC else None
+
+    def _place(self, req: ChatRequest, topic: str, decision: RouterDecision,
+               projects: list[ProjectConfig]) -> Placement:
+        """Move only when the message clearly belongs to another project's topic; otherwise stay (and suggest a
+        move when the local model picked another project). General questions in a project chat stay."""
+        cur = req.conversation_id
+        target = decision.project
+        cfg = self.orch.project_config(target) if target else None
+        if cfg is None or target == topic:
+            return Placement(cur)
+        named = None
+        appears = False
+        if _rules is not None:
+            named = _rules.mentioned_project(req.message, projects, self._topic_project(topic))
+            appears = any(m.project.id == target for m in _rules.match_projects(req.message, projects))
+        explicit = named is not None and named.id == target
+        by = decision.decided_by
+        clear = explicit or (by == "rules" and decision.confidence >= MOVE_RULES_CONFIDENCE) \
+            or (by == "llm" and decision.confidence >= MOVE_LLM_CONFIDENCE and appears)
+        db = self.orch.db
+        if not clear:
+            if by == "llm":
+                return Placement(cur, suggest_move=ChatSuggestMove(
+                    topic=target, conversation_id=db.latest_conversation_in_topic(target, exclude=cur),
+                    label=f"Move to {cfg.name}"))
+            return Placement(cur)
+        dest = db.latest_conversation_in_topic(target, exclude=cur)
+        created = dest is None
+        if created:
+            dest = db.create_conversation(new_id("conv"), cfg.name, target, auto_created=True)["id"]
+        reason = f"mentions {cfg.name}" if explicit else (decision.reason or f"about {cfg.name}")
+        return Placement(dest, created=created, moved=ChatMove(
+            from_conversation_id=cur, to_conversation_id=dest, topic=target, reason=reason,
+            confidence=decision.confidence))
 
     async def _update_attention(self, decision: RouterDecision | None, reply: ChatMessage) -> None:
         """A message routed to a project answers Claude's open questions there; then re-push attention
@@ -336,38 +410,54 @@ class ChatService:
         except Exception as exc:
             log.error("attention update failed: %r", exc)
 
-    async def _dispatch(self, req: ChatRequest) -> tuple[ChatMessage, RouterDecision | None]:
+    async def _dispatch(
+        self, req: ChatRequest, topic: str = GENERAL_TOPIC
+    ) -> tuple[ChatMessage, RouterDecision | None, Placement | None]:
         m = SLASH.match(req.message)
         if m:
-            return await self.slash(req, m.group(1).lower(), m.group(2).strip()), None
+            return await self.slash(req, m.group(1).lower(), m.group(2).strip()), None, None
 
         orch = self.orch
         projects = orch.project_configs()
         has_image = bool(req.attachments)
         history = self._recent(req.conversation_id)
+        current = self._topic_project(topic)  # the chat's project: the default for messages naming none
 
         # "yes" / "implement that" / "no no that's for tanayos": resolve against the previous request
+        # (follow-ups always stay in the current conversation)
         if not has_image:
             try:
-                handled = await self._followup(req, projects, history)
+                handled = await self._followup(req, projects, history, current)
             except Exception:
                 log.exception("follow-up resolution failed; routing normally")
                 handled = None
             if handled is not None:
-                return handled
+                return handled[0], handled[1], None
 
         try:
-            decision = await self._route(req.message, projects, has_image, history)
+            decision = await self._route(req.message, projects, has_image, history, current)
         except Exception as exc:
             log.error("router failed (%r); using keyword fallback", exc)
-            decision = await fallbacks.FallbackRouter().route(req.message, projects, has_image=has_image)
+            decision = await fallbacks.FallbackRouter().route(
+                req.message, projects, has_image=has_image, current_project=current.id if current else None)
             decision.reason = f"router error, keyword fallback: {decision.reason}"
         if has_image and decision.intent != "image_question":
             decision.intent = "image_question"
         elif _rules is not None:
             # never answer a change request about a project with a local-model "plan"
-            decision = _rules.enforce_change_requests(decision, req.message, projects)
+            try:
+                decision = _rules.enforce_change_requests(decision, req.message, projects, current)
+            except TypeError:  # older rules module
+                decision = _rules.enforce_change_requests(decision, req.message, projects)
 
+        place = self._place(req, topic, decision, projects)
+        if place.moved is not None:  # handlers (task origins, agent summaries) work in the destination chat
+            req = req.model_copy(update={"conversation_id": place.conversation_id})
+        reply, decision = await self._handle_intent(req, decision)
+        return reply, decision, place
+
+    async def _handle_intent(self, req: ChatRequest, decision: RouterDecision) -> tuple[ChatMessage, RouterDecision]:
+        orch = self.orch
         intent = decision.intent
         if intent == "system_query":
             return self._reply(req, await fmt_status(orch, decision.project), route=decision), decision
@@ -391,16 +481,18 @@ class ChatService:
             return []
 
     async def _route(self, message: str, projects: list[ProjectConfig], has_image: bool,
-                     history: list[ChatMessage]) -> RouterDecision:
+                     history: list[ChatMessage], current: ProjectConfig | None = None) -> RouterDecision:
         router = self.orch.router
         try:
-            accepts_history = "history" in inspect.signature(router.route).parameters
+            params = inspect.signature(router.route).parameters
         except (TypeError, ValueError):
-            accepts_history = False
-        if accepts_history and history:
-            turns = [(m.role, m.content) for m in history]
-            return await router.route(message, projects, has_image=has_image, history=turns)
-        return await router.route(message, projects, has_image=has_image)
+            params = {}
+        kw: dict = {}
+        if "history" in params and history:
+            kw["history"] = [(m.role, m.content) for m in history]
+        if "current_project" in params and current is not None:
+            kw["current_project"] = current.id
+        return await router.route(message, projects, has_image=has_image, **kw)
 
     def _agent_project(self, agent_id: str | None) -> str | None:
         if not agent_id:
@@ -428,7 +520,8 @@ class ChatService:
         return None
 
     async def _followup(
-        self, req: ChatRequest, projects: list[ProjectConfig], history: list[ChatMessage]
+        self, req: ChatRequest, projects: list[ProjectConfig], history: list[ChatMessage],
+        current: ProjectConfig | None = None,
     ) -> tuple[ChatMessage, RouterDecision] | None:
         """Deterministic follow-ups. Returns None to route the message normally."""
         if _rules is None or not history:
@@ -447,6 +540,19 @@ class ChatService:
                 continue
             prev_i = i
             break
+        if prev_i is not None and fu.kind in ("affirm", "action") and fu.project is None:
+            # "yes do it" after an aside ("what's the capital of france"): answer the request before the aside
+            r = history[prev_i].route
+            if r is not None and r.intent == "general_question" and r.project is None:
+                for i in range(prev_i - 1, -1, -1):
+                    m = history[i]
+                    if m.role != "user" or m.content.lstrip().startswith("/") \
+                            or _rules.detect_followup(m.content, projects) is not None:
+                        continue
+                    if m.route is not None and m.route.intent == "general_question" and m.route.project is None:
+                        continue
+                    prev_i = i
+                    break
         prev = history[prev_i] if prev_i is not None else None
         after = history[prev_i + 1:] if prev_i is not None else history
         replies = [m for m in after if m.role == "assistant"]
@@ -470,9 +576,13 @@ class ChatService:
         if prev is not None and prev_pid is None:
             bp = _rules.best_project(prev.content, projects)
             prev_pid = bp.id if bp else None
+        if prev is not None and prev_pid is None and current is not None \
+                and prev_route is not None and prev_route.intent != "general_question":
+            prev_pid = current.id  # the previous request was about this chat's project
         launched_pid = next((self._agent_project(m.agent_id) for m in reversed(replies) if m.agent_id), None)
 
-        pid = (fu.project.id if fu.project else None) or prev_pid or sugg_pid or launched_pid
+        pid = (fu.project.id if fu.project else None) or prev_pid or sugg_pid or launched_pid \
+            or (current.id if current else None)
         cfg = self.orch.project_config(pid) if pid else None
         if cfg is None:
             return None  # nothing to resolve against; the LLM router (with history) gets it
@@ -546,6 +656,20 @@ class ChatService:
         return reply, d
 
     # ---- intents
+    def _with_chat_context(self, req: ChatRequest, cfg: ProjectConfig) -> str:
+        """'and do the same on the calendar page' means nothing on its own: when a coding request in a
+        topic chat refers back, prepend the last couple of requests about this project from the chat."""
+        msg = req.message.strip()
+        if not _REFERS_BACK.search(msg):
+            return msg
+        earlier = [m.content.strip() for m in self.orch.db.chat_history(req.conversation_id, limit=12)
+                   if m.role == "user" and m.content.strip() and m.content.strip() != msg
+                   and not m.content.startswith("/") and (m.route is None or m.route.project in (None, cfg.id))]
+        if not earlier:
+            return msg
+        ctx = "\n".join(f"- {c[:400]}" for c in earlier[-2:])
+        return f"{msg}\n\n## Earlier in this chat (what this refers to)\n{ctx}"
+
     async def coding_task(self, req: ChatRequest, decision: RouterDecision, *, prompt: str | None = None) -> ChatMessage:
         orch = self.orch
         cfg = orch.project_config(decision.project) if decision.project else None
@@ -557,7 +681,9 @@ class ChatService:
                 f"Say it again with a project name, or use `/start <project> <prompt>`. Projects: {names}",
                 route=decision,
             )
-        prompt = (prompt or req.message).strip()
+        if prompt is None:
+            prompt = self._with_chat_context(req, cfg)
+        prompt = prompt.strip()
         start_cmd = f"/start {cfg.id} {prompt}"
         if decision.risk.value == "high":
             # Deletes, prod pushes, credentials: never launch from free text. An explicit /start is the confirmation.

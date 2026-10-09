@@ -18,7 +18,19 @@ import type {
   Task,
   TaskStatus,
   TanayEvent,
+  Topic,
 } from "./types";
+
+/** An exchange TanayOS (or the user) just filed into another chat: the inline "Moved to X · Undo · Keep here" chip. */
+export interface MoveChip {
+  /** Conversation the user sent it from (Undo moves it back there). */
+  from: string;
+  /** Conversation it lives in now. */
+  to: string;
+  topic: string;
+  /** The user message of the exchange, when known (otherwise the message right before the reply). */
+  userId?: string | null;
+}
 
 /**
  * connecting: first probe in flight · live: talking to the orchestrator · offline: orchestrator unreachable
@@ -62,6 +74,14 @@ interface State {
   activeConversation: string | null;
   /** Conversations that got a message while not open. */
   unread: Record<string, boolean>;
+  /** Custom topics (GET /topics; projects + general are implicit). */
+  topics: Topic[];
+  /** Topic for the next "New chat" (the folder's "+"), until its conversation exists. */
+  draftTopic: string | null;
+  /** Assistant reply id → move chip, for exchanges moved this session. */
+  moveChips: Record<string, MoveChip>;
+  /** Sidebar topic folders the user opened (true) / closed (false); unset = default. Remembered per browser. */
+  folderOpen: Record<string, boolean>;
   /** Desktop: sidebar collapsed to icons. */
   sidebarCollapsed: boolean;
   /** Narrow screens: sidebar slide-over open. */
@@ -117,6 +137,7 @@ function touchConversation(list: Conversation[], m: ChatMessage): Conversation[]
         updated_at: m.created_at > cur.updated_at ? m.created_at : cur.updated_at,
         message_count: cur.message_count + 1,
         title: firstUser ? chatTitle(m.content) : cur.title,
+        topic: cur.topic ?? m.moved?.topic,
       }
     : {
         id: m.conversation_id,
@@ -124,6 +145,7 @@ function touchConversation(list: Conversation[], m: ChatMessage): Conversation[]
         created_at: m.created_at,
         updated_at: m.created_at,
         message_count: 1,
+        ...(m.moved?.topic ? { topic: m.moved.topic } : {}),
       };
   return [next, ...list.filter((c) => c.id !== next.id)].sort((x, y) => (x.updated_at < y.updated_at ? 1 : -1));
 }
@@ -152,6 +174,10 @@ export const useStore = create<State>((set) => ({
   conversations: [],
   activeConversation: null,
   unread: {},
+  topics: [],
+  draftTopic: null,
+  moveChips: {},
+  folderOpen: {},
   sidebarCollapsed: false,
   sidebarOpen: false,
   railCollapsed: false,

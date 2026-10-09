@@ -268,6 +268,31 @@ export interface Conversation {
   created_at: string;
   updated_at: string;
   message_count: number;
+  topic: string; // project id | "general" | custom "topic-<slug>"
+}
+
+export interface Topic {
+  id: string; // project id | "general" | "topic-<slug>"
+  title: string;
+  kind: "project" | "general" | "custom";
+  color?: string | null;
+  created_at?: string | null;
+  conversation_count: number;
+  updated_at?: string | null; // most recently updated chat in the topic
+}
+
+export interface ChatMove {
+  from_conversation_id: string;
+  to_conversation_id: string;
+  topic: string;
+  reason: string;
+  confidence: number;
+}
+
+export interface ChatSuggestMove {
+  topic: string;
+  conversation_id?: string | null;
+  label: string;
 }
 
 export interface ChatMessage {
@@ -282,6 +307,8 @@ export interface ChatMessage {
   handoff_url: string | null;
   suggested_command?: string | null;
   suggested_label?: string | null;
+  moved?: ChatMove | null; // exchange filed into another chat (conversation_id is the destination)
+  suggest_move?: ChatSuggestMove | null; // "Move to X" suggestion; nothing moved
 }
 
 export interface UsageRecord {

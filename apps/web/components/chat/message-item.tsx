@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { ArrowRight, ExternalLink, ListChecks, Play } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, ExternalLink, ListChecks, Play } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import type { ChatMessage } from "@/lib/types";
-import { sendChat } from "@/lib/actions";
+import { acceptSuggestedMove, sendChat } from "@/lib/actions";
+import { topicOf } from "@/lib/topics";
 import { hasShipWorkflow } from "@/lib/ship";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -46,6 +47,27 @@ function useChecklistProject(m: ChatMessage): string | null {
   });
 }
 
+/** "Looks like Racing AI — Move there": TanayOS wasn't sure enough to move the exchange on its own. */
+function SuggestMove({ m }: { m: ChatMessage }) {
+  const sug = m.suggest_move;
+  const here = useStore((s) => topicOf(s.conversations.find((c) => c.id === m.conversation_id), s.projects, s.topics));
+  const [busy, setBusy] = useState(false);
+  if (!sug || sug.topic === here) return null;
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void acceptSuggestedMove(m.id).finally(() => setBusy(false));
+      }}
+      className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.05] px-2 py-0.5 text-[11px] text-white/75 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
+    >
+      <ArrowRightLeft className="size-3" /> Looks like {sug.label} — Move there
+    </button>
+  );
+}
+
 export function MessageItem({ message: m, prompt, compact }: { message: ChatMessage; prompt?: string; compact?: boolean }) {
   const shipProject = useShipProject(m.agent_id, m.route?.project);
   const checklistProject = useChecklistProject(m);
@@ -56,6 +78,7 @@ export function MessageItem({ message: m, prompt, compact }: { message: ChatMess
         <div
           className={cn(
             "max-w-[85%] rounded-2xl rounded-br-md border border-white/[0.08] bg-white/[0.06] px-3.5 py-2 text-sm whitespace-pre-wrap text-white/90",
+            "group-data-[themed]/chat:border-white/[0.12] group-data-[themed]/chat:bg-[#0d0f16]/80 group-data-[themed]/chat:backdrop-blur-md",
             m.id.startsWith("local_") && "opacity-70",
           )}
         >
@@ -73,13 +96,17 @@ export function MessageItem({ message: m, prompt, compact }: { message: ChatMess
 
   return (
     <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex gap-3">
-      <div className="mt-1.5 size-1.5 shrink-0 rounded-full bg-[#7c9cff] shadow-[0_0_8px_#7c9cff]" />
-      <div className="min-w-0 flex-1">
+      <div
+        className="mt-1.5 size-1.5 shrink-0 rounded-full group-data-[themed]/chat:mt-4"
+        style={{ background: "var(--chat-accent, #7c9cff)", boxShadow: "0 0 8px var(--chat-accent, #7c9cff)" }}
+      />
+      <div className="min-w-0 flex-1 group-data-[themed]/chat:rounded-2xl group-data-[themed]/chat:border group-data-[themed]/chat:border-white/[0.08] group-data-[themed]/chat:bg-[#0b0d14]/72 group-data-[themed]/chat:px-3.5 group-data-[themed]/chat:py-2.5 group-data-[themed]/chat:backdrop-blur-md">
         <div className={cn("min-w-0 text-sm leading-relaxed text-white/80", compact && "text-[13px]")}>
           <Markdown text={m.content} />
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <RouteChip message={m} />
+          <SuggestMove m={m} />
           {m.agent_id && (
             <Link
               href={`/agents/${m.agent_id}`}

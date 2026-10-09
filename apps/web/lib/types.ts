@@ -52,6 +52,14 @@ export interface Project {
   git: GitStatus | null;
   /** Most urgent first; empty = nothing to do. Optional for older servers. */
   attention?: ProjectAttention[];
+  /** Optional chat theme from projects/*.yaml (else lib/themes.ts defaults). */
+  theme?: ProjectTheme | null;
+}
+
+/** `theme:` in a project's config. `background` is a CSS color or an image URL/path. */
+export interface ProjectTheme {
+  background?: string | null;
+  accent?: string | null;
 }
 
 export interface CommandConfig { command: string; port: number | null }
@@ -216,6 +224,7 @@ export interface ProjectConfig {
   staging_url?: string | null;
   skills?: string[];
   color?: string | null;
+  theme?: ProjectTheme | null;
   ship?: ShipConfig;
   /** Extra origins (e.g. the real Vercel staging URL) the Verify extension maps to this project. */
   review_origins?: string[];
@@ -312,6 +321,35 @@ export interface Conversation {
   created_at: string;
   updated_at: string;
   message_count: number;
+  /** Topic folder: a project id, "general", or a custom topic id ("topic-<slug>"). Older servers omit it (= general). */
+  topic?: string;
+}
+
+/** GET /api/topics. Projects + general are implicit; custom topics are user-created only. */
+export interface Topic {
+  id: string;
+  title: string;
+  kind: "project" | "general" | "custom";
+  color?: string | null;
+  created_at?: string;
+  conversation_count?: number;
+  updated_at?: string | null;
+}
+
+/** Set on an assistant reply when the exchange was filed into another chat. */
+export interface ChatMove {
+  from_conversation_id: string;
+  to_conversation_id: string;
+  topic: string;
+  reason?: string | null;
+  confidence?: number | null;
+}
+
+/** TanayOS thinks the exchange belongs elsewhere but wasn't confident enough to move it. */
+export interface ChatSuggestMove {
+  topic: string;
+  conversation_id?: string | null;
+  label: string;
 }
 
 export interface ChatMessage {
@@ -326,6 +364,8 @@ export interface ChatMessage {
   handoff_url: string | null;
   suggested_command?: string | null;
   suggested_label?: string | null;
+  moved?: ChatMove | null;
+  suggest_move?: ChatSuggestMove | null;
 }
 
 export interface UsageRecord {

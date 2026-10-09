@@ -91,6 +91,36 @@ def best_project(message: str, projects: list[ProjectConfig]) -> ProjectConfig |
     return max(matches, key=lambda m: (m.primary, m.end - m.start, -m.start)).project
 
 
+# Aliases that are ordinary words ("dashboard", "sim", "lessons"). Inside a project chat they usually mean a part
+# of *that* project, so they don't pull the message to another project; an id / name / distinctive alias does.
+GENERIC_ALIASES = {
+    "dashboard", "this app", "app", "the app", "site", "website", "page", "home", "sim", "simulator", "racing",
+    "race", "lessons", "drills", "rewards", "generations", "debate", "game", "games", "model", "models", "server",
+    "frontend", "backend", "api", "ui", "neat", "poet", "iceberg", "opencv", "reality capture",
+}
+
+
+def is_generic_alias(term: str) -> bool:
+    return " ".join(term.lower().split()) in GENERIC_ALIASES
+
+
+def mentioned_project(
+    message: str, projects: list[ProjectConfig], current: ProjectConfig | None = None
+) -> ProjectConfig | None:
+    """The project the message clearly names. Without a current (chat) project this is `best_project`. Inside a
+    project chat, generic-word aliases ("dashboard") of *other* projects don't count; the current project is
+    returned when only it is mentioned."""
+    matches = match_projects(message, projects)
+    if not matches:
+        return None
+    if current is not None:
+        strong = [m for m in matches if m.primary or not is_generic_alias(m.term)]
+        if not strong:
+            return current if any(m.project.id == current.id for m in matches) else None
+        matches = strong
+    return max(matches, key=lambda m: (m.primary, m.end - m.start, -m.start)).project
+
+
 # ---------- patterns ----------
 
 _CODING_VERBS = (
@@ -312,6 +342,7 @@ def make_decision(
 def clean_title(message: str, project: ProjectConfig | None = None, max_len: int = 60) -> str:
     t = strip_polite(message)
     t = t.splitlines()[0] if t else t
+    t = re.sub(r"^(?:and|also|now|then|plus)\b[\s,]+", "", t, flags=re.IGNORECASE)  # "and make the buttons bigger"
     if project is not None:
         any_term = "|".join(_term_body(x) for x in _terms(project))
         # "start an agent on pantheon to fix X" -> "fix X"
@@ -333,14 +364,24 @@ def clean_title(message: str, project: ProjectConfig | None = None, max_len: int
 
 # ---------- the rules ----------
 
-def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool = False) -> RouterDecision:
+def apply_rules(
+    message: str, projects: list[ProjectConfig], *, has_image: bool = False,
+    current_project: ProjectConfig | None = None,
+) -> RouterDecision:
+    """`current_project`: the project of the chat the message was typed in (sticky context). A message that doesn't
+    clearly name another project is about it — except general questions, which get no project."""
     raw = _norm(message)
     text = strip_polite(raw)
     low = text.lower()
-    project = best_project(raw, projects)
+    named = mentioned_project(raw, projects, current_project)
+    project = named or current_project
+    sticky = named is None and current_project is not None
+    in_chat = f" (current {current_project.name} chat)" if sticky and current_project is not None else ""
 
-    def dec(intent: str, conf: float, reason: str) -> RouterDecision:
-        return make_decision(intent, project=project, message=raw, confidence=conf, reason=reason)
+    def dec(intent: str, conf: float, reason: str, proj: ProjectConfig | None = None, *,
+            no_project: bool = False) -> RouterDecision:
+        p = None if no_project else (proj or project)
+        return make_decision(intent, project=p, message=raw, confidence=conf, reason=reason + (in_chat if p else ""))
 
     # 1. slash commands
     if raw.startswith("/"):
@@ -377,8 +418,8 @@ def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool 
         if not low.startswith("open") or project is not None:
             return dec("command", 0.85, "start/stop/open command")
 
-    # 5. file organization (no project, files/folders words)
-    if project is None and _any(_FILE_ORG, low):
+    # 5. file organization (no project named, files/folders words)
+    if named is None and _any(_FILE_ORG, low):
         return dec("file_organization", 0.85, "organize files/folders")
 
     # 6. coding
@@ -386,6 +427,8 @@ def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool 
         return dec("coding_task", 0.9 if imperative_coding else 0.85, f"UI/code change for {project.name}")
     if coding_signal and project is not None:
         conf = 0.9 if imperative_coding else 0.85
+        if sticky:  # "the bug in my essay" inside a project chat: let the local model (with the chat hint) decide
+            conf = 0.9 if imperative_coding else 0.75
         return dec("coding_task", conf, f"coding request for {project.name}")
     if coding_signal and project is None:
         return dec("general_question", 0.5, "looks like coding but no project matched")
@@ -395,23 +438,31 @@ def apply_rules(message: str, projects: list[ProjectConfig], *, has_image: bool 
         return dec("research", 0.75, "research request")
 
     # 8. questions
-    if project is not None:
-        return dec("simple_question", 0.7, f"question about {project.name}")
+    if named is not None:
+        return dec("simple_question", 0.7, f"question about {named.name}")
     if _any(_MATHY, low):
-        return dec("general_question", 0.85, "math / homework question")
+        return dec("general_question", 0.85, "math / homework question", no_project=True)
+    if sticky and current_project is not None:
+        # about the project or a general question? The local model decides (it gets the current-chat hint).
+        return dec("simple_question", 0.6, f"question in the {current_project.name} chat")
     if _QUESTION_START.search(low) or raw.endswith("?"):
-        return dec("general_question", 0.7, "general question")
-    return dec("general_question", 0.4, "unclear")
+        return dec("general_question", 0.7, "general question", no_project=True)
+    return dec("general_question", 0.4, "unclear", no_project=True)
 
 
 # ---------- after the LLM: belt and braces ----------
 
-def enforce_change_requests(decision: RouterDecision, message: str, projects: list[ProjectConfig]) -> RouterDecision:
+def enforce_change_requests(
+    decision: RouterDecision, message: str, projects: list[ProjectConfig],
+    current_project: ProjectConfig | None = None,
+) -> RouterDecision:
     """Never answer a change request about a project with a local-model "plan": a project + change verb +
     UI/code noun is a coding task whatever the model said. file_organization needs file/folder words."""
     project = next((p for p in projects if p.id == decision.project), None)
     if project is None:
-        project = best_project(message, projects)
+        project = mentioned_project(message, projects, current_project)
+    if project is None and decision.intent in ("simple_question", "file_organization", "research"):
+        project = current_project
     if decision.intent in ("simple_question", "file_organization", "research") and project is not None \
             and is_change_request(message, code_nouns=True):
         return make_decision(

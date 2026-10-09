@@ -120,7 +120,7 @@ export function retryNow() {
 async function goLive() {
   stopSim();
 
-  const [projects, agents, tasks, usage, activity, conversations, models] = await Promise.allSettled([
+  const [projects, agents, tasks, usage, activity, conversations, models, topics] = await Promise.allSettled([
     api.projects(),
     api.agents(),
     api.tasks(),
@@ -128,6 +128,7 @@ async function goLive() {
     api.activity(100),
     api.conversations(),
     api.models(),
+    api.topics(),
   ]);
   if (projects.status === "rejected") throw projects.reason;
 
@@ -157,6 +158,8 @@ async function goLive() {
     conversations: convs,
     activeConversation: active,
     unread: {},
+    // older server without /topics: no custom topics, every chat sits in its project / general folder
+    topics: val(topics, []).filter((t) => t.kind === "custom"),
     models: val(models, []),
     outputs: {},
     ships: {},
@@ -257,6 +260,16 @@ function lastConversation(): string | null {
 const sortConversations = (list: Conversation[]) => [...list].sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
 
 let convTimer: ReturnType<typeof setTimeout> | null = null;
+/** Re-read the custom topics (after creating / renaming / deleting one). */
+export async function refreshTopics(): Promise<void> {
+  if (get().mode !== "live") return;
+  try {
+    get().set({ topics: (await api.topics()).filter((t) => t.kind === "custom") });
+  } catch {
+    /* older server */
+  }
+}
+
 /** Re-read the conversation list (titles are set server-side from the first message). Debounced. */
 export function refreshConversations(): Promise<void> {
   if (get().mode !== "live") return Promise.resolve();
@@ -402,7 +415,7 @@ const agentConversation = new Map<string, string>();
 function mockChatState(now: number) {
   mockChats.clear();
   agentConversation.clear();
-  const { conversations, messages, agentConversations } = mockConversations(now, mockChat(now));
+  const { conversations, messages, agentConversations, topics } = mockConversations(now, mockChat(now));
   for (const [id, list] of Object.entries(messages)) mockChats.set(id, list);
   for (const [agent, conv] of Object.entries(agentConversations)) agentConversation.set(agent, conv);
   const remembered = lastConversation();
@@ -412,6 +425,9 @@ function mockChatState(now: number) {
     activeConversation: active,
     chat: active ? (mockChats.get(active) ?? []) : [],
     unread: {},
+    topics,
+    moveChips: {},
+    draftTopic: null,
   };
 }
 
@@ -420,6 +436,30 @@ export const mockConversationMessages = (id: string) => [...(mockChats.get(id) ?
 export const mockAgentConversation = (agentId: string | null | undefined) => (agentId ? (agentConversation.get(agentId) ?? null) : null);
 export const mockStashConversation = (id: string, chat: ChatMessage[]) => void mockChats.set(id, [...chat]);
 export const mockDropConversation = (id: string) => void mockChats.delete(id);
+
+/** Mock POST /chat/move: move these messages (wherever they are) into `to`. Stashes the open chat first. */
+export function mockMoveMessages(ids: string[], to: string): number {
+  const active = get().activeConversation;
+  if (active) mockChats.set(active, [...get().chat]);
+  const moved: ChatMessage[] = [];
+  for (const [conv, list] of mockChats) {
+    const keep = list.filter((m) => !ids.includes(m.id));
+    if (keep.length !== list.length) {
+      moved.push(...list.filter((m) => ids.includes(m.id)));
+      mockChats.set(conv, keep);
+    }
+  }
+  const dest = [...(mockChats.get(to) ?? []), ...moved.map((m) => ({ ...m, conversation_id: to }))];
+  mockChats.set(to, dest.sort((a, b) => (a.created_at < b.created_at ? -1 : 1)));
+  // the open chat reflects the move; keep the sidebar counts honest
+  get().set({
+    ...(active ? { chat: [...(mockChats.get(active) ?? [])] } : {}),
+    conversations: get().conversations.map((c) =>
+      mockChats.has(c.id) ? { ...c, message_count: mockChats.get(c.id)!.length } : c,
+    ),
+  });
+  return moved.length;
+}
 
 /** Register a mock agent created from chat / Start Agent. */
 export function registerMockAgent(a: Agent) {
