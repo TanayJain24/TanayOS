@@ -15,6 +15,8 @@ DEFAULT_ALLOWED_TOOLS: list[str] = [
     "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
     # subagents: one session per folder, but it may fan out its own helpers
     "Agent", "Task",
+    # your Claude Code skills (~/.claude/skills, plugins, claude.ai skills)
+    "Skill",
     # tests / builds / package scripts
     "Bash(npm run *)", "Bash(npm test *)", "Bash(npm install *)", "Bash(npx *)",
     "Bash(pnpm *)", "Bash(yarn *)", "Bash(node *)", "Bash(tsc *)",
