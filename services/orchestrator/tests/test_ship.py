@@ -381,3 +381,16 @@ def test_no_branch_rule_uses_current_branch(ship_env):
         assert r.status_code == 409
     finally:
         c.__exit__(None, None, None)
+
+
+def test_refuses_when_another_claude_is_open_in_the_folder(sclient, ship_env):
+    from tanayos_orchestrator.claude_procs import ClaudeProc
+    orch = sclient.app.state.orch
+    orch.ship.claude_procs_override = [ClaudeProc(99999, str(ship_env["work"]), "Tue Oct  6 21:53:12 2026")]
+    try:
+        r = sclient.post("/api/agents", json={"project_id": "shipdemo", "prompt": "do things"})
+        assert r.status_code == 409, r.text
+        assert "another Claude instance is already running" in r.json()["detail"]
+        assert ship(sclient)["stage"] == "failed"
+    finally:
+        orch.ship.claude_procs_override = None

@@ -33,6 +33,7 @@ from tanayos_core.models import (
     now,
 )
 
+from . import claude_procs
 from . import report as rpt
 from .devserver import DevServerManager, port_listening
 
@@ -317,6 +318,15 @@ class ShipService:
         rc, out = await self._git(cfg, "rev-parse", "--abbrev-ref", "HEAD", timeout=15)
         return out.strip().splitlines()[-1] if rc == 0 and out.strip() else None
 
+    def _external_claude(self, path: Path) -> list[claude_procs.ClaudeProc]:
+        """Claude sessions the user opened in this folder (VS Code, terminal); TanayOS's own agents excluded."""
+        ours: set[int] = set()
+        if self.orch.agents_available:
+            ours = {a.process_id for a in self.orch.agent_manager.list() if a.process_id}
+        return claude_procs.external_sessions(path, ours, procs=self.claude_procs_override)
+
+    claude_procs_override: list | None = None  # tests inject fake process lists
+
     async def is_repo(self, cfg: ProjectConfig) -> bool:
         if not self._path_of(cfg).is_dir():
             return False
@@ -475,6 +485,13 @@ class ShipService:
         if not path.is_dir():
             msg = f"project folder {path} does not exist"
             st.steps.append(ShipStep(name="branch", status="failed", detail=msg, finished_at=now()))
+            return msg
+        busy = await asyncio.to_thread(self._external_claude, path)
+        if busy:
+            when = f" (open since {busy[0].started})" if busy[0].started else ""
+            msg = (f"Can't do it right now: another Claude instance is already running in {cfg.name}{when}. "
+                   f"Close that session (or wait for it to finish), then try again.")
+            st.steps.append(ShipStep(name="workspace", status="failed", detail=msg, finished_at=now()))
             return msg
         if not await self.is_repo(cfg):
             st.current_branch = None
