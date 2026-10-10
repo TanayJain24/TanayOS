@@ -38,6 +38,7 @@ from .app_helpers import (
     review_origins_list,
     usage_summary,
 )
+from . import integrations
 from .chat import ChatService, resolve_chat, topic_exists
 from .db import CUSTOM_TOPIC_PREFIX, GENERAL_TOPIC, canonical_chat_id
 from .settings import load_settings
@@ -57,14 +58,19 @@ async def lifespan(app: FastAPI):
     await orch.startup()
     app.state.orch = orch
     app.state.chat = ChatService(orch)
+    integration_tasks = [] if settings.force_fallbacks else integrations.start_all(orch)
     log.info("TanayOS orchestrator ready (db=%s) components=%s", settings.db_path, orch.components)
     try:
         yield
     finally:
+        for t in integration_tasks:
+            t.cancel()
         await orch.shutdown()
 
 
 app = FastAPI(title="TanayOS Orchestrator", version="0.1.0", lifespan=lifespan)
+for _router in integrations.routers():  # Google, Todoist, school, deploys, briefing, memory, doctor, classes
+    app.include_router(_router)
 app.add_middleware(
     CORSMiddleware, allow_origins=CORS_ORIGINS,
     allow_credentials=True, allow_methods=["*"], allow_headers=["*"],

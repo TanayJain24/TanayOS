@@ -72,7 +72,7 @@ export function NotificationsSection() {
   return (
     <Section title="Notifications">
       {error ? (
-        <p className="text-[12.5px] text-white/45">Can't load notification settings (backend offline or older version).</p>
+        <p className="text-[12.5px] text-white/45">Can&apos;t load notification settings (backend offline or older version).</p>
       ) : !s ? (
         <p className="text-[12.5px] text-white/35">Loading…</p>
       ) : (

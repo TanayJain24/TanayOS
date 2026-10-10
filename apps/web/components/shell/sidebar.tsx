@@ -28,6 +28,11 @@ import {
   Settings,
   Trash2,
   X,
+  CalendarDays,
+  GraduationCap,
+  NotebookText,
+  Plug,
+  Stethoscope,
 } from "lucide-react";
 import { clearTopicChat, createTopic, deleteTopic, openTopic, renameTopic, startNewTopic } from "@/lib/actions";
 import { notifyError } from "@/lib/notify";
@@ -48,9 +53,14 @@ const ITEMS = [
   { href: "/projects", label: "Projects", icon: Orbit },
   { href: "/agents", label: "Agents", icon: Bot },
   { href: "/tasks", label: "Tasks", icon: ListChecks },
+  { href: "/calendar", label: "Calendar", icon: CalendarDays },
+  { href: "/deadlines", label: "Deadlines", icon: GraduationCap },
+  { href: "/summary", label: "Summary", icon: NotebookText },
   { href: "/models", label: "Models", icon: Cpu },
   { href: "/files", label: "Files", icon: FolderOpen },
   { href: "/activity", label: "Activity", icon: Activity },
+  { href: "/integrations", label: "Integrations", icon: Plug },
+  { href: "/doctor", label: "Doctor", icon: Stethoscope },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 

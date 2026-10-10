@@ -11,6 +11,7 @@ import { EffectsSection } from "./effects-section";
 import { HelpSection } from "./help-section";
 import { InstallSection } from "./install-section";
 import { NotificationsSection } from "./notifications-section";
+import { MemorySection } from "./memory-section";
 import { KeybindsSection } from "./keybinds-section";
 
 export function SettingsView() {
@@ -62,6 +63,10 @@ export function SettingsView() {
 
         <div id="shortcuts" className="scroll-mt-6">
           <KeybindsSection />
+        </div>
+
+        <div id="memory" className="scroll-mt-6">
+          <MemorySection />
         </div>
 
         <div id="notifications" className="scroll-mt-6">

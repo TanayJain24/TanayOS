@@ -324,6 +324,10 @@ class Orchestrator:
         use_worktree: bool = True, workspace_note: str = "",
     ) -> Agent:
         ctx = self.skill_context(list(skills if skills is not None else cfg.skills))
+        from . import integrations  # memory, class directions, … for Claude runs too
+        plug = integrations.context_for(self, project=cfg.id, topic=cfg.id, message=prompt)
+        if plug:
+            ctx = (ctx + "\n\n" if ctx else "") + plug
         extra: dict[str, Any] = {}
         if workspace_note:
             if _accepts(self.agent_manager.start, "workspace_note"):

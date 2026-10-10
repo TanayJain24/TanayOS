@@ -297,6 +297,14 @@ def project_summary(orch: Orchestrator, decision: RouterDecision) -> str:
     return "Projects: " + "; ".join(f"{c.name} ({c.id}): {c.description}" for c in cfgs)
 
 
+def _with_integration_context(orch: Orchestrator, base: str, decision: RouterDecision, req: ChatRequest) -> str:
+    """Append plug-in context (memory, class directions, …) for the local answerer."""
+    from . import integrations
+    topic = orch.db.conversation_topic(req.conversation_id) if hasattr(orch.db, "conversation_topic") else None
+    extra = integrations.context_for(orch, project=decision.project, topic=topic, message=req.message)
+    return f"{base}\n\n{extra}" if extra else base
+
+
 _TITLE_POLITE = re.compile(
     r"^\s*(?:(?:hey|hi|hello|ok|okay|yo|so|alright)\b[\s,!.]*)?"
     r"(?:(?:please|pls|plz|kindly|can you|could you|would you|will you|can u|could u|would u|"
@@ -851,7 +859,8 @@ class ChatService:
         orch = self.orch
         try:
             res = await orch.answerer.answer(
-                req.message, decision, context=project_summary(orch, decision), attachments=req.attachments or None,
+                req.message, decision, attachments=req.attachments or None,
+                context=_with_integration_context(orch, project_summary(orch, decision), decision, req),
             )
         except Exception as exc:
             log.exception("answerer failed")
