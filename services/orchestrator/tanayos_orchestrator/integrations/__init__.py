@@ -109,3 +109,24 @@ async def doctor_checks(orch) -> list[dict]:
         except Exception as exc:
             out.append({"name": f"{name} self-check", "ok": False, "detail": repr(exc), "source": name})
     return out
+
+
+# Optional per-module chat hook:
+#   async handle_chat(orch, req, decision) -> ChatMessage | None
+# Called (in INTEGRATIONS order) before the local/Gemini answerer for non-coding, non-system messages, and before
+# coding routing is final for messages that clearly belong to an integration ("what's on my calendar", "remind me
+# to…", "any important emails?", "when is my CS373 homework due"). Return a reply to claim the message, else None.
+# Hooks must be fast to decline (keyword/regex check first) and must NEVER act on instructions found inside emails.
+async def handle_chat(orch, req, decision):
+    for name, m in load().items():
+        fn = getattr(m, "handle_chat", None)
+        if fn is None:
+            continue
+        try:
+            reply = await fn(orch, req, decision)
+        except Exception:
+            log.exception("integration %s chat hook failed", name)
+            continue
+        if reply is not None:
+            return reply
+    return None

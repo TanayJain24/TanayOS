@@ -498,6 +498,12 @@ class ChatService:
     async def _handle_intent(self, req: ChatRequest, decision: RouterDecision) -> tuple[ChatMessage, RouterDecision]:
         orch = self.orch
         intent = decision.intent
+        if intent not in ("system_query", "usage_query"):
+            # integrations (calendar, todoist, email, deadlines, memory, classes…) may claim the message
+            from . import integrations
+            claimed = await integrations.handle_chat(orch, req, decision)
+            if claimed is not None:
+                return claimed, decision
         if intent == "system_query":
             return self._reply(req, await fmt_status(orch, decision.project), route=decision), decision
         if intent == "usage_query":
