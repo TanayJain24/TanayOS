@@ -2,6 +2,7 @@
 
 import { Page, PageHeader } from "@/components/common/page";
 import { GoogleCard } from "./cards/google-card";
+import { GmailCard } from "./cards/gmail-card";
 import { TodoistCard } from "./cards/todoist-card";
 import { SchoolCard } from "./cards/school-card";
 import { DeploysCard } from "./cards/deploys-card";
@@ -17,6 +18,7 @@ export function IntegrationsView() {
       />
       <div className="space-y-4">
         <GoogleCard />
+        <GmailCard />
         <TodoistCard />
         <SchoolCard />
         <DeploysCard />

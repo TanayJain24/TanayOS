@@ -22,7 +22,7 @@ from typing import Any
 
 log = logging.getLogger("tanayos.integrations")
 
-INTEGRATIONS = ["google", "todoist", "school", "classes", "deploys", "briefing", "memory", "doctor"]
+INTEGRATIONS = ["google", "gmail", "todoist", "school", "classes", "deploys", "briefing", "memory", "doctor"]
 
 _loaded: dict[str, ModuleType] = {}
 
