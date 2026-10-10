@@ -130,8 +130,8 @@ export function Sidebar() {
 
 function SidebarBody({ collapsed, onToggle, onClose }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void }) {
   return (
-    <div className="flex h-full flex-col gap-3 p-3">
-      <div className={cn("flex h-8 items-center", collapsed ? "justify-center" : "justify-between pl-1.5")}>
+    <div data-sidebar-body={onClose ? "sheet" : collapsed ? "collapsed" : "expanded"} className="flex h-full flex-col gap-3 p-3">
+      <div data-shell="sidebar-head" className={cn("flex h-8 items-center", collapsed ? "justify-center" : "justify-between pl-1.5")}>
         {!collapsed && (
           <Link href="/" className="flex items-center gap-2.5 text-white/90 transition-colors hover:text-white" onClick={onClose}>
             <Logo />

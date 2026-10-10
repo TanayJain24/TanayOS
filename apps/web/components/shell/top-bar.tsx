@@ -112,9 +112,9 @@ function RunningAgentsPill() {
 export function TopBar() {
   const set = useStore((s) => s.set);
   return (
-    <header className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#07080b]/75 backdrop-blur-md">
+    <header data-shell="topbar" className="sticky top-0 z-30 border-b border-white/[0.05] bg-[#07080b]/75 backdrop-blur-md">
       <OfflineBanner />
-      <div className="flex h-14 items-center gap-2 px-3 sm:gap-3 sm:px-5">
+      <div data-shell="topbar-row" className="flex h-14 items-center gap-2 px-3 sm:gap-3 sm:px-5">
         {/* narrow screens: the sidebar is a slide-over */}
         <button
           type="button"

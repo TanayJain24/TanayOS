@@ -34,3 +34,15 @@ def git_repo(tmp_path):
     git(repo, "add", "README.md")
     git(repo, "commit", "-q", "-m", "init")
     return repo
+
+
+@pytest.fixture(autouse=True)
+def _no_real_notifications(monkeypatch):
+    """Tests must never post real macOS notifications."""
+    monkeypatch.setenv("TANAYOS_NOTIFY", "0")
+    import tanayos_core.notify as notify
+
+    def _refuse(cmd, timeout):
+        raise AssertionError(f"a test tried to post a real notification: {cmd!r}")
+
+    monkeypatch.setattr(notify, "_run", _refuse)

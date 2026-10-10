@@ -66,12 +66,16 @@ class Orchestrator:
         from .attention import AttentionService
 
         self.attention = AttentionService(self)
+        from .notifications import ProjectNotifier
+
+        self.notifier = ProjectNotifier(self)
         self._unsubscribe_ship = None
 
     # ------------------------------------------------------------------ lifecycle
     async def startup(self) -> None:
         self.load_projects()
         self.build_components()
+        self.notifier.startup_check()
         self._unsubscribe = self.bus.subscribe(self.on_event)
         self._unsubscribe_ship = self.bus.subscribe(self.ship.on_event)
         if self.components.get("usage_monitor") != "fallback":

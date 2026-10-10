@@ -833,6 +833,34 @@ async def record_usage(rec: UsageRecord, request: Request):
     return rec
 
 
+# ------------------------------------------------------------------ notification settings
+
+class NotificationSettingsBody(BaseModel):
+    enabled: bool | None = None
+    kinds: dict[str, bool] | None = None  # partial: only the kinds to change
+
+
+@app.get("/api/settings/notifications")
+async def notification_settings(request: Request) -> dict[str, Any]:
+    """{enabled, kinds: {needs_answer, needs_work, needs_confirmation, checks_failed, agent_failed, ready_to_push,
+    task_done}} from data/settings.json (all true by default; needs_work is never notified regardless)."""
+    return O(request).notifier.settings.get()
+
+
+@app.put("/api/settings/notifications")
+async def notification_settings_put(body: NotificationSettingsBody, request: Request) -> dict[str, Any]:
+    try:
+        return O(request).notifier.settings.update(enabled=body.enabled, kinds=body.kinds)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/settings/notifications/test")
+async def notification_test(request: Request) -> dict[str, Any]:
+    """Post one sample macOS notification now (ignores the enabled toggle). {sent, method}."""
+    return O(request).notifier.send_test()
+
+
 # ------------------------------------------------------------------ activity
 
 @app.get("/api/activity", response_model=list[Event])

@@ -195,6 +195,12 @@ class AttentionService:
         except Exception as exc:
             log.error("attention refresh failed: %r", exc)
             return
+        notifier = getattr(self.orch, "notifier", None)
+        if notifier is not None:
+            try:
+                notifier.observe_all(cfgs, att)  # macOS notification for newly appeared kinds (deduped on disk)
+            except Exception as exc:
+                log.error("notifications failed: %r", exc)
         for pid, items in att.items():
             sig = json.dumps([it.model_dump(mode="json") for it in items], sort_keys=True)
             if self._published.get(pid, "[]") == sig:

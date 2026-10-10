@@ -67,3 +67,15 @@ def _kill_test_dev_servers(tmp_path: Path):
                 os.killpg(int(e["pid"]), signal.SIGKILL)
             except (KeyError, ValueError, ProcessLookupError, PermissionError):
                 pass
+
+
+@pytest.fixture(autouse=True)
+def _no_real_notifications(monkeypatch):
+    """Tests must never post real macOS notifications."""
+    monkeypatch.setenv("TANAYOS_NOTIFY", "0")
+    import tanayos_core.notify as notify
+
+    def _refuse(cmd, timeout):
+        raise AssertionError(f"a test tried to post a real notification: {cmd!r}")
+
+    monkeypatch.setattr(notify, "_run", _refuse)

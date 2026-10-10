@@ -10,9 +10,11 @@ import { CommandPalette } from "@/components/shell/command-palette";
 import { FocusMode } from "@/components/shell/focus-mode";
 import { BootSequence } from "@/components/shell/boot-sequence";
 import { KeybindHandlers } from "@/components/shell/keybind-handlers";
+import { listenForInstallPrompt } from "@/lib/install";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => startConnection(), []);
+  useEffect(() => listenForInstallPrompt(), []);
   useLoadEffectsSettings();
 
   return (

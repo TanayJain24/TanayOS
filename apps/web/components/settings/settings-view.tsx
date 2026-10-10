@@ -9,6 +9,8 @@ import { useStore } from "@/lib/store";
 import { Page, PageHeader, Section } from "@/components/common/page";
 import { EffectsSection } from "./effects-section";
 import { HelpSection } from "./help-section";
+import { InstallSection } from "./install-section";
+import { NotificationsSection } from "./notifications-section";
 import { KeybindsSection } from "./keybinds-section";
 
 export function SettingsView() {
@@ -62,8 +64,16 @@ export function SettingsView() {
           <KeybindsSection />
         </div>
 
+        <div id="notifications" className="scroll-mt-6">
+          <NotificationsSection />
+        </div>
+
         <div id="effects" className="scroll-mt-6">
           <EffectsSection />
+        </div>
+
+        <div id="install" className="scroll-mt-6">
+          <InstallSection />
         </div>
 
         <div id="dev-servers" className="scroll-mt-6">

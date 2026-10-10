@@ -6,8 +6,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import subprocess
-import sys
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -16,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from tanayos_core import ClaudeUsageSnapshot, ClaudeUsageWindow, Event, EventBus
+from tanayos_core.notify import macos_notify as _core_notify
 
 DEFAULT_LIMIT_5H = 8_000_000
 DEFAULT_LIMIT_7D = 120_000_000
@@ -83,18 +82,8 @@ def _setting(settings: Any, name: str, env: str | None = None, default: Any = No
 
 
 def macos_notify(title: str, message: str) -> None:
-    """Fire-and-forget macOS notification via osascript (no extra deps)."""
-    if sys.platform != "darwin" or os.environ.get("TANAYOS_NOTIFY", "1") == "0":
-        return
-
-    def esc(s: str) -> str:
-        return s.replace("\\", "\\\\").replace('"', '\\"')
-
-    try:
-        subprocess.Popen(["osascript", "-e", f'display notification "{esc(message)}" with title "{esc(title)}"'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        pass
+    """Fire-and-forget macOS notification (shared helper in tanayos_core.notify)."""
+    _core_notify(title, message, group="tanayos-usage")
 
 
 class ClaudeUsageScanner:

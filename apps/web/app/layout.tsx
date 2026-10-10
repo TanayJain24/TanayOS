@@ -15,6 +15,9 @@ import { BOOT_SCRIPT } from "@/components/shell/boot-script";
 export const metadata: Metadata = {
   title: "TanayOS",
   description: "Local-first personal AI command center",
+  applicationName: "TanayOS",
+  icons: { apple: "/icons/apple-touch-icon.png" },
+  appleWebApp: { capable: true, title: "TanayOS", statusBarStyle: "black-translucent" },
 };
 
 export const viewport: Viewport = {
