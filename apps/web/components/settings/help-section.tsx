@@ -22,7 +22,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { newChat } from "@/lib/actions";
+import { startNewTopic } from "@/lib/actions";
 import { useEffectsStore } from "@/lib/effects";
 import { formatKeybind, useBindings, useIsMac, type KeybindActionId } from "@/lib/keybinds";
 import { Section } from "@/components/common/page";
@@ -50,9 +50,9 @@ interface Group {
 }
 
 const toChat = (router: ReturnType<typeof useRouter>) => {
-  newChat();
   router.push("/");
 };
+const newTopic = () => startNewTopic();
 
 export const HELP: Group[] = [
   {
@@ -63,10 +63,10 @@ export const HELP: Group[] = [
     entries: [
       {
         id: "topics",
-        title: "Topic folders",
-        body: "The sidebar groups chats into folders: one per project, General, then topics you create with “New topic” (TanayOS never creates topics on its own). Hover a folder for “+” to start a chat inside it; move a chat with its ⋯ menu → Move to…, or the topic pill in the chat header.",
-        keywords: "sidebar folder topic custom general move rename delete",
-        try: { label: "New chat", run: toChat },
+        title: "One chat per topic",
+        body: "Every project, General and each topic you create with “New topic” has exactly one long-running chat — the sidebar lists the topics, and clicking one opens its chat (TanayOS never creates topics on its own). Scroll up to load older messages; “Jump to latest” takes you back down. A row's ⋯ menu has Clear chat, plus Rename / Delete for your own topics (deleting a topic deletes its chat). Switch topics from the pill in the chat header or with the next/previous topic shortcuts.",
+        keywords: "sidebar folder topic custom general chat clear rename delete history scroll older jump latest one chat",
+        try: { label: "New topic", run: newTopic },
       },
       {
         id: "sticky",
@@ -77,7 +77,7 @@ export const HELP: Group[] = [
       {
         id: "automove",
         title: "Auto-move + Undo",
-        body: "When a message clearly belongs to another project (you named it, or the router is very sure), the exchange is filed into that project's latest chat and you see “Moved to X · Undo · Keep here”. Undo moves both messages back. When TanayOS is only guessing, it adds a “Move there” button instead and moves nothing.",
+        body: "When a message clearly belongs to another project (you named it, or the router is very sure), the exchange is filed into that project's chat and you see “Moved to X · Undo · Keep here”. Undo moves both messages back. When TanayOS is only guessing, it adds a “Move there” button instead and moves nothing.",
         keywords: "moved undo keep here suggest move filing",
       },
       {

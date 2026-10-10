@@ -366,19 +366,23 @@ class ChatMove(BaseModel):
 class ChatSuggestMove(BaseModel):
     """TanayOS thinks the exchange belongs to another topic but isn't sure: the UI offers a "Move to X" button."""
     topic: str
-    conversation_id: str | None = None  # most recent chat in that topic, if any
+    conversation_id: str | None = None  # that topic's chat ("chat-<topic>")
     label: str = ""
 
 
 class Topic(BaseModel):
-    """Sidebar folder. Projects and "general" are implicit; custom topics are user-created (id "topic-<slug>")."""
+    """Sidebar entry. Projects and "general" are implicit; custom topics are user-created (id "topic-<slug>").
+    Each topic has exactly one chat, `conversation_id` = "chat-<id>" (docs/CONTRACTS.md "One chat per topic")."""
     id: str
     title: str
     kind: Literal["project", "general", "custom"]
     color: str | None = None
     created_at: datetime | None = None
+    conversation_id: str | None = None  # the topic's single (canonical) chat
     conversation_count: int = 0
-    updated_at: datetime | None = None  # most recently updated chat in the topic
+    message_count: int = 0
+    updated_at: datetime | None = None  # the topic chat's updated_at
+    last_message_at: datetime | None = None  # newest message (unread = last_message_at > last seen)
 
 
 class ChatMessage(BaseModel):

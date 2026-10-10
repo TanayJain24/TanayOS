@@ -282,3 +282,43 @@ Implementation notes (backend):
   `rules.GENERIC_ALIASES`) don't count as naming that project; ids, names and distinctive aliases do.
 - Follow-ups never move. "yes / do it" right after a general-question aside resolves against the request before it.
 - Unprompted summaries with no recorded origin go to the project's most recent topic chat.
+
+## One chat per topic (supersedes "multiple chats per topic folder")
+
+The user wants exactly ONE chat per topic: each project, General, and each custom topic has a single, long-running
+conversation. No "new chat inside a folder".
+
+- Canonical conversation id per topic: `chat-<topic-id>` (e.g. `chat-pantheon`, `chat-general`, `chat-topic-habit-tracker`).
+  It is created on demand. `GET /api/topics` includes `conversation_id` for each topic.
+- Migration (idempotent, guarded by a meta row; DB is backed up before): for every topic, move all messages from all
+  of its conversations into the canonical one (keep created_at order), re-point chat_origins / task / agent links, then
+  delete the emptied conversations. Titles: canonical chat title = topic title.
+- `POST /api/conversations {topic}` returns the topic's canonical chat (never creates a second one). Creating a custom
+  topic (`POST /api/topics`) creates its single chat.
+- `DELETE /api/conversations/{id}` on a canonical chat → 400; instead `POST /api/conversations/{id}/clear` deletes its
+  messages (keeps the chat). Deleting a custom topic deletes its chat after moving messages to General? → No: deleting a
+  custom topic asks the UI to confirm; its messages are deleted with it (UI confirm says so).
+- Auto-move destination = the target topic's canonical chat. `chat.message` / `moved` unchanged otherwise.
+- History is long: `GET /api/chat/history?conversation_id=…&limit=50&before=<message id or ISO ts>` returns the page of
+  messages before that point (newest page by default), plus `has_more`. Router/follow-up history keeps reading the last
+  few messages only.
+
+Implementation notes (backend, one chat per topic):
+- Migration `one_chat_per_topic_v1` (meta row) runs at startup after `topics_v1`; it copies the DB to
+  `tanayos.db.bak-onechat-<ts>` first when anything needs merging. Merged ids are kept in `conversation_aliases`
+  (old_id → chat-<topic>): every endpoint taking a conversation id (POST /chat, /chat/history, /chat/move,
+  /conversations/{id}[/clear]) resolves them. `"default"` with no alias → `chat-general`. POST /chat with an unknown id →
+  `chat-general` (never a stray chat); GET on an unknown id → 404 (`chat-<existing topic>` is created on demand).
+- `Conversation` gains `canonical: bool`. `GET /topics` ensures every topic's chat exists and returns
+  `conversation_id`, `conversation_count`, `message_count`, `updated_at`, `last_message_at` (newest message's created_at).
+- `GET /chat/history`: without `before`/`paged` → legacy `ChatMessage[]` (newest `limit`, default 100; headers
+  `X-Has-More`, `X-Conversation-Id`). With `before=<msg id | ISO ts>` or `paged=1` → `{conversation_id, messages, has_more}`
+  (default limit 50, oldest first). Bad `before` → 422.
+- `POST /conversations {topic?, title?}` → the topic's chat (title ignored; unknown topic 422).
+  `PATCH /conversations/{canonical}`: `topic` change → 400; `title` renames a custom topic (and its chat), 400 for
+  project/General chats. `DELETE /conversations/{canonical}` → 400. `POST /conversations/{id}/clear` →
+  `{...Conversation, cleared: n}` (origins kept, so running agents still report there).
+- `DELETE /topics/{custom}` → `{deleted, deleted_conversation_id, deleted_messages, moved_to_general: 0}`.
+  `POST /chat/move` also returns `to_conversation_id` (resolved); canonical chats are never removed by a move.
+- Auto-move / `suggest_move.conversation_id` = `chat-<target>`. Ship/agent summaries with no recorded origin go to
+  `chat-<project>`.

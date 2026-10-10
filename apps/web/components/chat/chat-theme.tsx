@@ -52,7 +52,11 @@ export function ThemeBackdrop({ theme, topicId }: { theme: ChatTheme; topicId?: 
               src={theme.image.src}
               alt=""
               className="absolute top-1/2 left-1/2 max-w-[60%] -translate-x-1/2 -translate-y-[58%] select-none"
-              style={{ width: theme.image.size ?? 280, opacity: theme.image.opacity ?? 0.08 }}
+              style={{
+                width: theme.image.size ?? 280,
+                opacity: theme.image.opacity ?? 0.08,
+                ...(theme.image.invert ? { filter: "invert(1) hue-rotate(180deg)", mixBlendMode: "screen" as const } : {}),
+              }}
               draggable={false}
             />
           )}

@@ -10,6 +10,7 @@ import {
   emitMockEvent,
   mockConversationMessages,
   mockDropConversation,
+  mockHistoryPage,
   mockEcho,
   mockRunChecks,
   mockClearQuestions,
@@ -23,8 +24,8 @@ import {
   rememberConversation,
 } from "./live";
 import { MOCK_DIFF, mockId, mockPlacement, mockReply } from "./mock";
-import { GENERAL, topicInfo, topicOf, topicSlug } from "./topics";
-import { chatTitle, isAgentActive, useStore } from "./store";
+import { GENERAL, canonicalChatId, topicActivity, topicChatId, topicInfo, topicOfChat, topicSlug } from "./topics";
+import { isAgentActive, useStore } from "./store";
 import { attentionKey } from "./attention";
 import { verdictOf } from "./progress";
 import { openSite } from "./launch";
@@ -48,16 +49,61 @@ const get = () => useStore.getState();
 /** True unless mock mode was explicitly enabled: offline / connecting still hit the real API (and fail). */
 const isLive = () => get().mode !== "mock";
 
-/* ------------------------------ conversations ------------------------------ */
+/* ------------------------------ topic chats ------------------------------ */
+// One chat per topic: every project, General and each custom topic has a single long-running conversation.
 
 const byTime = (a: ChatMessage, b: ChatMessage) => (a.created_at < b.created_at ? -1 : 1);
 
-/** Start a fresh chat (optionally inside a topic folder). The conversation itself is created on the first message. */
-export function newChat(topic?: string | null) {
-  const prev = get().activeConversation;
-  if (!isLive() && prev) mockStashConversation(prev, get().chat);
-  get().set({ activeConversation: null, chat: [], chatPending: false, sidebarOpen: false, draftTopic: topic && topic !== GENERAL ? topic : null });
-  rememberConversation(null);
+/** Messages per history page (newest page on open, older pages on scroll-up). */
+export const CHAT_PAGE = 50;
+
+const chatState = () => {
+  const s = get();
+  return { conversations: s.conversations, topicChats: s.topicChats, projects: s.projects, topics: s.topics };
+};
+
+const topicTitle = (id: string) => topicInfo(id, get().projects, get().topics).title;
+
+/** Make sure the sidebar / header know which topic a chat belongs to (a row the server hasn't listed yet). */
+function ensureConversationRow(id: string, topic: string) {
+  if (get().conversations.some((c) => c.id === id)) return;
+  const now = new Date().toISOString();
+  get().set({
+    conversations: [...get().conversations, { id, title: topicTitle(topic), created_at: now, updated_at: now, message_count: 0, topic }],
+  });
+}
+
+/** "New topic" from anywhere (⌘⇧O, the palette): open the sidebar's name field. */
+export function startNewTopic() {
+  const wide = typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches;
+  get().set({ creatingTopic: true, ...(wide ? { sidebarCollapsed: false } : { sidebarOpen: true }) });
+}
+
+/** Open a topic's single chat (the newest page of it). */
+export async function openTopic(topic: string): Promise<void> {
+  let id = topicChatId(topic, chatState());
+  if (!id && !isLive()) id = canonicalChatId(topic);
+  if (!id && isLive() && Object.keys(get().topicChats).length) {
+    // a server that knows about canonical chats returns (or creates) the topic's one chat
+    try {
+      const c = await api.createConversation({ topic });
+      id = c.id;
+      get().set({ topicChats: { ...get().topicChats, [topic]: c.id } });
+    } catch {
+      /* fall through to a draft */
+    }
+  }
+  if (!id) {
+    // older server and the topic has no chat yet: it's created with the first message
+    const prev = get().activeConversation;
+    if (!isLive() && prev) mockStashConversation(prev, get().chat);
+    get().set({ activeConversation: null, chat: [], chatHasMore: false, chatLoadingOlder: false, chatPending: false, sidebarOpen: false, draftTopic: topic });
+    rememberConversation(null);
+    return;
+  }
+  ensureConversationRow(id, topic);
+  get().set({ draftTopic: null });
+  await openConversation(id);
 }
 
 export async function openConversation(id: string, opts: { force?: boolean } = {}): Promise<void> {
@@ -70,88 +116,83 @@ export async function openConversation(id: string, opts: { force?: boolean } = {
   const unread = { ...s.unread };
   delete unread[id];
   const keep = opts.force && s.activeConversation === id ? s.chat : [];
-  get().set({ activeConversation: id, chat: isLive() ? keep : mockConversationMessages(id), unread, chatPending: false, sidebarOpen: false });
+  const page = isLive() ? null : mockHistoryPage(id, null, CHAT_PAGE);
+  get().set({
+    activeConversation: id,
+    chat: page ? page.messages : keep,
+    chatHasMore: page ? page.has_more : false,
+    chatLoadingOlder: false,
+    unread,
+    chatPending: false,
+    sidebarOpen: false,
+    draftTopic: null,
+  });
   rememberConversation(id);
   if (!isLive()) return;
   try {
-    const history = await api.chatHistory(id);
+    const res = await api.chatPage(id, { limit: CHAT_PAGE });
     if (get().activeConversation !== id) return; // switched again meanwhile
-    get().set({ chat: [...history].sort(byTime) });
+    get().set({ chat: res.messages, chatHasMore: res.has_more });
   } catch {
     /* keep what we have */
   }
 }
 
-export async function renameConversation(id: string, title: string): Promise<void> {
-  const t = title.trim();
-  if (!t) return;
-  const before = get().conversations;
-  get().set({ conversations: before.map((c) => (c.id === id ? { ...c, title: t } : c)) });
-  if (!isLive()) return;
+/** Infinite scroll: prepend the page before the oldest loaded message. Returns how many were added. */
+export async function loadOlderMessages(): Promise<number> {
+  const s = get();
+  const id = s.activeConversation;
+  if (!id || !s.chatHasMore || s.chatLoadingOlder) return 0;
+  const first = s.chat.find((m) => !m.id.startsWith("local_"));
+  if (!first) {
+    get().set({ chatHasMore: false });
+    return 0;
+  }
+  get().set({ chatLoadingOlder: true });
   try {
-    await api.renameConversation(id, t);
-  } catch (err) {
-    get().set({ conversations: before });
-    throw err;
+    let page;
+    if (isLive()) page = await api.chatPage(id, { limit: CHAT_PAGE, before: first.id });
+    else {
+      await new Promise((r) => setTimeout(r, 280)); // feel like a fetch
+      page = mockHistoryPage(id, first.id, CHAT_PAGE);
+    }
+    if (get().activeConversation !== id) return 0;
+    const have = new Set(get().chat.map((m) => m.id));
+    // an older server ignores `before` and answers the newest page again: nothing new → stop asking
+    const older = page.messages.filter((m) => !have.has(m.id) && m.created_at <= first.created_at);
+    get().set({ chat: [...older, ...get().chat], chatHasMore: page.has_more && older.length > 0 });
+    return older.length;
+  } catch {
+    return 0;
+  } finally {
+    if (get().activeConversation === id) get().set({ chatLoadingOlder: false });
   }
 }
 
-/** Only ever called from the user's confirm click in the history list. */
-export async function deleteConversation(id: string): Promise<void> {
-  const before = get().conversations;
-  get().set({ conversations: before.filter((c) => c.id !== id) });
-  if (get().activeConversation === id) newChat();
-  if (!isLive()) {
-    mockDropConversation(id);
-    return;
-  }
-  try {
-    await api.deleteConversation(id);
-  } catch (err) {
-    get().set({ conversations: before });
-    throw err;
-  }
-}
-
-/** Topic of the open chat (or of the "New chat" about to be created). Follow-ups default to its project. */
+/** Topic of the open chat. Follow-ups default to its project. */
 export function currentTopicId(): string {
   const s = get();
   if (!s.activeConversation) return s.draftTopic ?? GENERAL;
-  return topicOf(
-    s.conversations.find((c) => c.id === s.activeConversation),
-    s.projects,
-    s.topics,
-  );
+  return topicOfChat(s.activeConversation, chatState());
 }
 
-/** Move a whole chat into another topic folder (sidebar "Move to…" / the header topic pill). */
-export async function moveConversation(id: string | null, topic: string): Promise<void> {
-  if (!id) {
-    // a fresh "New chat": just change where it will be created
-    get().set({ draftTopic: topic === GENERAL ? null : topic });
-    return;
-  }
-  const before = get().conversations;
-  get().set({ conversations: before.map((c) => (c.id === id ? { ...c, topic } : c)) });
-  if (!isLive()) return;
-  try {
-    await api.setConversationTopic(id, topic);
-  } catch (err) {
-    get().set({ conversations: before });
-    throw err;
-  }
-}
-
-/** "+ New topic": user-created custom folder (TanayOS never creates topics on its own). */
+/** "+ New topic": a user-created custom topic with its own single chat (TanayOS never creates topics on its own). */
 export async function createTopic(title: string): Promise<Topic | null> {
   const t = title.trim();
   if (!t) return null;
   const existing = get().topics.find((x) => x.title.toLowerCase() === t.toLowerCase());
-  if (existing) return existing;
+  if (existing) {
+    await openTopic(existing.id);
+    return existing;
+  }
   const topic: Topic = isLive()
     ? await api.createTopic(t)
-    : { id: topicSlug(t), title: t, kind: "custom", created_at: new Date().toISOString() };
-  get().set({ topics: [...get().topics.filter((x) => x.id !== topic.id), { ...topic, kind: "custom" }] });
+    : { id: topicSlug(t), title: t, kind: "custom", created_at: new Date().toISOString(), conversation_id: canonicalChatId(topicSlug(t)) };
+  get().set({
+    topics: [...get().topics.filter((x) => x.id !== topic.id), { ...topic, kind: "custom" }],
+    ...(topic.conversation_id ? { topicChats: { ...get().topicChats, [topic.id]: topic.conversation_id } } : {}),
+  });
+  await openTopic(topic.id);
   return topic;
 }
 
@@ -169,16 +210,25 @@ export async function renameTopic(id: string, title: string): Promise<void> {
   }
 }
 
-/** Delete a custom topic; its chats move to General. Only from the user's confirm click. */
+/** Delete a custom topic and its chat (messages included). Only from the user's confirm click. */
 export async function deleteTopic(id: string): Promise<void> {
   const s = get();
-  const before = { topics: s.topics, conversations: s.conversations, draftTopic: s.draftTopic };
+  const { ids } = topicActivity(id, chatState());
+  const before = { topics: s.topics, conversations: s.conversations, draftTopic: s.draftTopic, topicChats: s.topicChats };
+  const topicChats = { ...s.topicChats };
+  delete topicChats[id];
+  const wasOpen = (s.activeConversation && ids.includes(s.activeConversation)) || (!s.activeConversation && s.draftTopic === id);
   get().set({
     topics: s.topics.filter((x) => x.id !== id),
-    conversations: s.conversations.map((c) => (c.topic === id ? { ...c, topic: GENERAL } : c)),
+    conversations: s.conversations.filter((c) => !ids.includes(c.id)),
     draftTopic: s.draftTopic === id ? null : s.draftTopic,
+    topicChats,
   });
-  if (!isLive()) return;
+  if (wasOpen) void openTopic(GENERAL);
+  if (!isLive()) {
+    ids.forEach(mockDropConversation);
+    return;
+  }
   try {
     await api.deleteTopic(id);
     void refreshConversations();
@@ -188,40 +238,76 @@ export async function deleteTopic(id: string): Promise<void> {
   }
 }
 
-/** The active conversation id, creating one first when this is a fresh "New chat". */
-async function ensureConversation(firstMessage: string): Promise<string> {
+/** "Clear chat": delete every message of a topic's chat; the (empty) chat stays. Only from the user's confirm click. */
+export async function clearTopicChat(topic: string): Promise<void> {
+  const s = get();
+  const canonical = s.topicChats[topic];
+  const { ids } = topicActivity(topic, chatState());
+  const before = { conversations: s.conversations, chat: s.chat, chatHasMore: s.chatHasMore };
+  const open = !!s.activeConversation && ids.includes(s.activeConversation);
+  const chips = Object.fromEntries(Object.entries(s.moveChips).filter(([, c]) => !ids.includes(c.to)));
+  get().set({
+    conversations: s.conversations.map((c) => (ids.includes(c.id) ? { ...c, message_count: 0 } : c)),
+    moveChips: chips,
+    ...(open ? { chat: [], chatHasMore: false } : {}),
+  });
+  if (!isLive()) {
+    ids.forEach((id) => mockStashConversation(id, [], true));
+    return;
+  }
+  try {
+    if (canonical) await api.clearConversation(canonical);
+    else {
+      // older server without /clear (and without canonical chats): its topic chats are plain conversations
+      for (const id of ids) await api.deleteConversation(id);
+      if (open) get().set({ activeConversation: null, draftTopic: topic });
+    }
+    void refreshConversations();
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405) && canonical) {
+      get().set(before);
+      throw new Error("This server can't clear chats yet — update the TanayOS backend.");
+    }
+    get().set(before);
+    throw err;
+  }
+}
+
+/** The active conversation id, creating the topic's chat first when it doesn't exist yet (older server). */
+async function ensureConversation(): Promise<string> {
   const active = get().activeConversation;
   if (active) return active;
   const now = new Date().toISOString();
   const topic = get().draftTopic ?? GENERAL;
-  let id = mockId("conv");
-  let title = chatTitle(firstMessage);
+  let id = canonicalChatId(topic);
   if (isLive()) {
     try {
-      const c = await api.createConversation(topic !== GENERAL ? { topic } : {});
-      id = c.id;
-      title = c.title && c.title !== "New chat" ? c.title : title;
+      id = (await api.createConversation({ topic, title: topicTitle(topic) })).id;
     } catch {
       id = "default"; // older server without /conversations
     }
   }
-  const conv: Conversation = { id, title, created_at: now, updated_at: now, message_count: 0, topic };
-  get().set({ activeConversation: id, draftTopic: null, conversations: [conv, ...get().conversations.filter((c) => c.id !== id)] });
+  const conv: Conversation = { id, title: topicTitle(topic), created_at: now, updated_at: now, message_count: 0, topic };
+  get().set({
+    activeConversation: id,
+    draftTopic: null,
+    conversations: [conv, ...get().conversations.filter((c) => c.id !== id)],
+    // older servers have no canonical chats (topicChats stays empty and the newest conversation of a topic is used)
+    ...(!isLive() || Object.keys(get().topicChats).length ? { topicChats: { ...get().topicChats, [topic]: id } } : {}),
+  });
   rememberConversation(id);
   return id;
 }
 
-/** Bump (or add) a conversation row for a filed exchange so its folder shows it right away. */
+/** Bump (or add) a conversation row for a filed exchange so its topic shows it right away. */
 function bumpConversation(id: string, topic: string, at: string, added: number, title?: string) {
   const list = get().conversations;
   const cur = list.find((c) => c.id === id);
   const next: Conversation = cur
     ? { ...cur, updated_at: at > cur.updated_at ? at : cur.updated_at, message_count: cur.message_count + added, topic: cur.topic ?? topic }
-    : { id, title: title ?? "New chat", created_at: at, updated_at: at, message_count: added, topic };
+    : { id, title: title ?? topicTitle(topic), created_at: at, updated_at: at, message_count: added, topic };
   get().set({ conversations: [next, ...list.filter((c) => c.id !== id)].sort((x, y) => (x.updated_at < y.updated_at ? 1 : -1)) });
 }
-
-const topicTitle = (id: string) => topicInfo(id, get().projects, get().topics).title;
 
 /** Id of the user message the reply answers (the closest user message before it). */
 function exchangeUserId(list: ChatMessage[], replyId: string): string | null {
@@ -231,16 +317,19 @@ function exchangeUserId(list: ChatMessage[], replyId: string): string | null {
 }
 
 /**
- * The reply landed in another conversation than the one the user sent from (the server filed the exchange into a
- * topic chat): follow it there — the user's message moves with it (no duplicate left behind) — and show
+ * The reply landed in another conversation than the one the user sent from (the server filed the exchange into
+ * another topic's chat): follow it there — the user's message moves with it (no duplicate left behind) — and show
  * "Moved to X · Undo · Keep here".
  */
 function followMovedReply(reply: ChatMessage, sentFrom: string, localId: string, userId: string | null) {
   const s = get();
   const dest = reply.conversation_id;
-  const topic = reply.moved?.topic ?? topicOf(s.conversations.find((c) => c.id === dest), s.projects, s.topics);
+  const topic = reply.moved?.topic ?? topicOfChat(dest, chatState());
   get().set({ moveChips: { ...s.moveChips, [reply.id]: { from: sentFrom, to: dest, topic, userId } } });
-  if (isLive()) bumpConversation(dest, topic, reply.created_at, 2, topicTitle(topic));
+  if (isLive()) {
+    bumpConversation(dest, topic, reply.created_at, 2, topicTitle(topic));
+    if (Object.keys(s.topicChats).length && !s.topicChats[topic]) get().set({ topicChats: { ...get().topicChats, [topic]: dest } });
+  }
   const name = topicTitle(topic);
 
   if (s.activeConversation === sentFrom) {
@@ -249,29 +338,28 @@ function followMovedReply(reply: ChatMessage, sentFrom: string, localId: string,
     if (!isLive()) mockStashConversation(sentFrom, rest);
     const unread = { ...s.unread };
     delete unread[dest];
-    // carry the user's message over so the exchange appears there at once; history replaces it with the real copy
-    const carried = isLive()
-      ? [...(echo ? [{ ...echo, conversation_id: dest }] : []), reply]
-      : mockConversationMessages(dest);
-    get().set({ activeConversation: dest, chat: carried, unread });
+    // carry the user's message over so the exchange appears there at once; the newest page replaces it with the real copy
+    const page = isLive() ? null : mockHistoryPage(dest, null, CHAT_PAGE);
+    const carried = page ? page.messages : [...(echo ? [{ ...echo, conversation_id: dest }] : []), reply];
+    get().set({ activeConversation: dest, chat: carried, chatHasMore: page ? page.has_more : false, chatLoadingOlder: false, unread });
     rememberConversation(dest);
     if (isLive()) {
       void api
-        .chatHistory(dest)
-        .then((history) => {
-          if (get().activeConversation !== dest || !history.some((m) => m.id === reply.id)) return;
-          get().set({ chat: [...history].sort(byTime) });
+        .chatPage(dest, { limit: CHAT_PAGE })
+        .then((res) => {
+          if (get().activeConversation !== dest || !res.messages.some((m) => m.id === reply.id)) return;
+          get().set({ chat: res.messages, chatHasMore: res.has_more });
         })
         .catch(() => {});
     }
   } else {
     // the user already went elsewhere: leave them there, the destination just gets an unread dot
     get().set({ chat: get().chat.filter((m) => m.id !== localId) });
-    if (!isLive()) mockStashConversation(sentFrom, mockConversationMessages(sentFrom).filter((m) => m.id !== localId));
+    if (!isLive()) mockStashConversation(sentFrom, mockConversationMessages(sentFrom).filter((m) => m.id !== localId), true);
     get().addChat(reply);
   }
   toast(`Moved to ${name}`, {
-    description: "Filed with your other chats on that topic.",
+    description: `Filed into the ${name} chat.`,
     action: { label: "Undo", onClick: () => void undoMove(reply.id) },
   });
 }
@@ -280,7 +368,7 @@ function followMovedReply(reply: ChatMessage, sentFrom: string, localId: string,
 async function messagesOf(conversationId: string): Promise<ChatMessage[]> {
   if (get().activeConversation === conversationId && !get().chat.some((m) => m.id.startsWith("local_"))) return get().chat;
   if (!isLive()) return get().activeConversation === conversationId ? get().chat : mockConversationMessages(conversationId);
-  return [...(await api.chatHistory(conversationId))].sort(byTime);
+  return [...(await api.chatHistory(conversationId, CHAT_PAGE))].sort(byTime);
 }
 
 async function moveMessages(ids: string[], to: string): Promise<void> {
@@ -299,7 +387,7 @@ export async function undoMove(replyId: string): Promise<void> {
     const chips = { ...get().moveChips };
     delete chips[replyId];
     get().set({ moveChips: chips });
-    if (isLive()) bumpConversation(chip.from, topicOf(get().conversations.find((c) => c.id === chip.from), get().projects, get().topics), new Date().toISOString(), 2);
+    if (isLive()) bumpConversation(chip.from, topicOfChat(chip.from, chatState()), new Date().toISOString(), 2);
     await openConversation(chip.from, { force: true });
     void refreshConversations();
     toast.success("Moved back", { description: "Kept in the chat you sent it from." });
@@ -323,17 +411,12 @@ export async function acceptSuggestedMove(replyId: string): Promise<void> {
   const sug = reply?.suggest_move;
   if (!from || !reply || !sug) return;
   try {
-    let dest = sug.conversation_id ?? null;
+    // destination = the topic's single chat (created on demand)
+    let dest = sug.conversation_id ?? topicChatId(sug.topic, chatState());
     if (!dest) {
-      dest = s.conversations.find((c) => c.id !== from && topicOf(c, s.projects, s.topics) === sug.topic)?.id ?? null;
-    }
-    if (!dest) {
-      const now = new Date().toISOString();
-      const title = topicTitle(sug.topic);
-      dest = isLive() ? (await api.createConversation({ topic: sug.topic, title })).id : mockId("conv");
-      get().set({
-        conversations: [{ id: dest, title, created_at: now, updated_at: now, message_count: 0, topic: sug.topic }, ...get().conversations],
-      });
+      dest = isLive() ? (await api.createConversation({ topic: sug.topic, title: topicTitle(sug.topic) })).id : canonicalChatId(sug.topic);
+      ensureConversationRow(dest, sug.topic);
+      if (!isLive() || Object.keys(get().topicChats).length) get().set({ topicChats: { ...get().topicChats, [sug.topic]: dest } });
     }
     const userId = exchangeUserId(await messagesOf(from), replyId);
     await moveMessages([userId, replyId].filter((x): x is string => !!x), dest);
@@ -349,7 +432,7 @@ export async function acceptSuggestedMove(replyId: string): Promise<void> {
 /** Mock: route + file like the server does (sticky project, auto-move on a clear mention, suggestion otherwise). */
 async function mockSend(message: string, conversationId: string, localId: string, hasImage: boolean): Promise<ChatMessage> {
   const s = get();
-  const topic = topicOf(s.conversations.find((c) => c.id === conversationId), s.projects, s.topics);
+  const topic = topicOfChat(conversationId, chatState());
   const isProject = s.projects.some((p) => p.id === topic);
   mockAnswerQuestions(message);
   await new Promise((r) => setTimeout(r, 450 + Math.random() * 500));
@@ -361,11 +444,10 @@ async function mockSend(message: string, conversationId: string, localId: string
   if (placement?.kind === "move") {
     const target = placement.project;
     const now = new Date().toISOString();
-    let dest = get().conversations.find((c) => c.topic === target.id)?.id;
-    if (!dest) {
-      dest = mockId("conv");
-      get().set({ conversations: [{ id: dest, title: target.name, created_at: now, updated_at: now, message_count: 0, topic: target.id }, ...get().conversations] });
-    }
+    // the target topic's single chat
+    const dest = topicChatId(target.id, chatState()) ?? canonicalChatId(target.id);
+    ensureConversationRow(dest, target.id);
+    if (!get().topicChats[target.id]) get().set({ topicChats: { ...get().topicChats, [target.id]: dest } });
     const echo = get().chat.find((m) => m.id === localId);
     const userMsg: ChatMessage = {
       ...(echo ?? { content: message, route: null, provider: null, agent_id: null, handoff_url: null, role: "user" as const, created_at: now }),
@@ -395,7 +477,7 @@ export async function sendChat(message: string, attachments: ChatAttachment[] = 
   }
   const now = Date.now();
   const localId = `local_${now}`;
-  const conversationId = await ensureConversation(message || "[image]");
+  const conversationId = await ensureConversation();
   get().addChat({
     id: localId,
     conversation_id: conversationId,

@@ -104,8 +104,10 @@ def _set_cfg(ship_env, **top):
     p.write_text(json.dumps(cfg))
 
 
-def _assistant_msgs(c):
-    return [m for m in c.get("/api/chat/history").json() if m["role"] == "assistant"]
+def _assistant_msgs(c, conv="chat-general"):
+    """Summaries go to the chat that started the run; a run with no chat origin reports to the project's chat."""
+    return [m for m in c.get("/api/chat/history", params={"conversation_id": conv}).json()
+            if m["role"] == "assistant"]
 
 
 def test_report_links_checklist_and_chat(ship_env, monkeypatch):
@@ -193,7 +195,7 @@ def test_missing_report_and_failed_checks_message(ship_env, monkeypatch):
         rep = st["report"]
         assert rep["notes"] == [NO_REPORT_NOTE] and rep["summary"].startswith("Created hello.txt.")
         assert st["links"] == []
-        msg = wait_for(lambda: (m := _assistant_msgs(c)) and "Checks failed" in m[-1]["content"] and m)[-1]["content"]
+        msg = wait_for(lambda: (m := _assistant_msgs(c, "chat-shipdemo")) and "Checks failed" in m[-1]["content"] and m)[-1]["content"]
         assert "no structured report" in msg and "Checks failed (`echo nope; false`)" in msg
         assert c.post("/api/projects/shipdemo/ship/report/check",
                       json={"section": "fixed", "index": 0, "checked": True}).status_code == 404

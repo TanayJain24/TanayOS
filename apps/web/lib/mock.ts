@@ -348,7 +348,25 @@ export function mockChat(now: number): ChatMessage[] {
   ];
 }
 
-/** A few past conversations for mock mode. Agents' reports go back to the conversation that started them. */
+/** Racing AI's long-running chat: ~120 messages over the last week (exercises infinite scroll + date separators). */
+const RACING_EXCHANGES: [string, string, "local" | "external" | "claude_code"][] = [
+  ["how is the ai opponent steering right now?", "It follows the spline's tangent with a PD controller on cross-track error (kp 1.8, kd 0.35) and looks 0.9s ahead for the target point.", "local"],
+  ["why does it clip the inside wall on turn 4?", "The look-ahead point cuts the corner: at 0.9s the target sits past the apex, so the PD pulls it inside early. Clamp the look-ahead to the next apex on tight turns.", "local"],
+  ["what's a good reward for staying on the racing line?", "Reward progress along the centerline (Δs per tick), subtract 0.2 × |cross-track error|, and a flat −5 for wall contact. Keep it dense so PPO doesn't stall.", "external"],
+  ["ppo or sac for the throttle policy?", "SAC handles the continuous throttle/brake better and is more sample-efficient; PPO is simpler to tune. With ~2M steps of sim budget I'd try SAC first.", "external"],
+  ["the sim runs at 40fps with 8 cars, can we speed it up", "Batch the raycasts: one `Physics.RaycastCommand` job for all cars instead of 8×12 individual casts. That usually doubles the frame rate.", "local"],
+  ["add a debug overlay that draws each car's target point", "Started a Claude Code agent on **Racing AI** for the debug overlay.", "claude_code"],
+  ["what's our best lap vs the ai on monza now?", "You: 1:21.4. AI (hard): 1:19.8, (medium): 1:23.1. The hard AI gains most in the Lesmo corners.", "local"],
+  ["make medium a bit faster, it feels too easy", "Bump medium's max speed factor from 0.88 → 0.92 and its brake point 4% later. That should land it around 1:21–1:22.", "local"],
+  ["the ai crashes into me when I brake early", "Its collision avoidance only checks the car directly ahead on the spline, not your actual position. Add a short forward box-cast and ease off throttle when it hits a car.", "local"],
+  ["can the cars draft behind each other?", "Yes — reduce drag by up to 25% when a car is within 12m behind another and within ±2m laterally. It adds overtakes on straights for free.", "external"],
+  ["should the ai rubber-band?", "Mild rubber-banding (±4% top speed based on gap) keeps races close without feeling unfair. Turn it off on hard.", "external"],
+  ["train it on the new nürburgring track", "Started a Claude Code agent on **Racing AI** to add the Nürburgring spline and kick off training.", "claude_code"],
+  ["training reward plateaued at 0.62", "Plateau at 0.62 usually means it learned to stay on track but not to brake late. Add a lap-time improvement bonus and lower entropy coefficient to 0.005.", "external"],
+  ["what's left for the 3d race mode?", "1. Countdown + false-start rule\n2. Lap timer HUD\n3. AI difficulty picker\n4. Results screen\n\nThe first two are done.", "local"],
+];
+
+/** A topic's single chat for mock mode, plus agent → chat links for agents' reports. */
 export function mockConversations(
   now: number,
   statusChat: ChatMessage[],
@@ -371,23 +389,72 @@ export function mockConversations(
     handoff_url: null,
     ...extra,
   });
+
+  // ~120 Racing AI messages spread over 6 days (a few sessions a day), then today's "fix the 3d race" request
+  const racing: ChatMessage[] = [];
+  const sessions = [6 * DAY + 3 * HOUR, 5 * DAY + 6 * HOUR, 4 * DAY + 2 * HOUR, 3 * DAY + 7 * HOUR, 2 * DAY + 4 * HOUR, DAY + 5 * HOUR, DAY + HOUR, 5 * HOUR];
+  let n = 0;
+  for (let si = 0; si < sessions.length; si++) {
+    for (let k = 0; k < 7; k++) {
+      const [q, a, kind] = RACING_EXCHANGES[n % RACING_EXCHANGES.length];
+      const round = Math.floor(n / RACING_EXCHANGES.length);
+      const ago = sessions[si] - k * 9 * MIN;
+      const id = `msg_ra${String(n).padStart(3, "0")}`;
+      racing.push(msg("chat-racing-ai", `${id}u`, "user", round ? `${q} (again — round ${round + 1})` : q, ago));
+      racing.push(
+        msg("chat-racing-ai", `${id}a`, "assistant", a, ago - 4000, {
+          provider: kind === "claude_code" ? "claude_code" : kind === "external" ? "gemini" : "ollama",
+          route: route(kind === "claude_code" ? "coding_task" : "general_question", "racing-ai", kind === "claude_code" ? "claude_code" : kind),
+        }),
+      );
+      n++;
+    }
+  }
+  racing.push(
+    msg("chat-racing-ai", "msg_r21", "user", "the ai opponent is way too good on hard, ideas?", 2 * HOUR),
+    msg("chat-racing-ai", "msg_r22", "assistant", "Cap its look-ahead to ~0.6s on hard, add a little steering noise, and let it brake 5–10% early into hairpins. That keeps it fast but beatable.", 2 * HOUR - 4000, {
+      provider: "ollama",
+      route: route("general_question", "racing-ai", "local"),
+    }),
+    msg("chat-racing-ai", "msg_r1", "user", "the 3d race against the ai wasn't working for me last time, fix it", 32 * MIN),
+    msg("chat-racing-ai", "msg_r2", "assistant", "Started a Claude Code agent on **Racing AI** for: “the 3d race against the ai wasn't working for me last time, fix it”.", 32 * MIN - 2000, {
+      agent_id: "agt_rac01",
+      route: route("coding_task", "racing-ai", "claude_code"),
+    }),
+  );
+
   const messages: Record<string, ChatMessage[]> = {
-    c_status: statusChat.map((m) => ({ ...m, conversation_id: "c_status" })),
-    c_racing: [
-      msg("c_racing", "msg_r1", "user", "the 3d race against the ai wasn't working for me last time, fix it", 32 * MIN),
-      msg("c_racing", "msg_r2", "assistant", "Started a Claude Code agent on **Racing AI** for: “the 3d race against the ai wasn't working for me last time, fix it”.", 32 * MIN - 2000, {
-        agent_id: "agt_rac01",
-        route: route("coding_task", "racing-ai", "claude_code"),
+    "chat-general": [
+      msg("chat-general", "msg_g21", "user", "zustand vs redux for a small dashboard?", 5 * HOUR),
+      msg("chat-general", "msg_g22", "assistant", "Zustand. One store file, no providers or reducers, selectors keep re-renders tight. Redux Toolkit only pays off with a big team or heavy middleware needs.", 5 * HOUR - 3000, {
+        provider: "ollama",
+        route: route("general_question", null, "local"),
       }),
+      ...statusChat.map((m) => ({ ...m, conversation_id: "chat-general" })),
     ],
-    c_pantheon: [
-      msg("c_pantheon", "msg_p1", "user", "pantheon: sweep the Supabase auth bugs on staging", DAY + 3 * HOUR),
-      msg("c_pantheon", "msg_p2", "assistant", "Started a Claude Code agent on **Pantheon** for the Supabase bug sweep.", DAY + 3 * HOUR - 2000, {
+    "chat-racing-ai": racing,
+    "chat-pantheon": [
+      msg("chat-pantheon", "msg_p31", "user", "what should the drill timer say when time runs out?", 3 * DAY),
+      msg("chat-pantheon", "msg_p32", "assistant", "Keep it short and neutral: **“Time — finish your sentence.”** PF judges expect a grace sentence, so it shouldn't feel like a hard cut.", 3 * DAY - 4000, {
+        provider: "gemini",
+        route: route("general_question", "pantheon", "external"),
+      }),
+      msg("chat-pantheon", "msg_p1", "user", "pantheon: sweep the Supabase auth bugs on staging", DAY + 3 * HOUR),
+      msg("chat-pantheon", "msg_p2", "assistant", "Started a Claude Code agent on **Pantheon** for the Supabase bug sweep.", DAY + 3 * HOUR - 2000, {
         agent_id: "agt_pan01",
         route: route("coding_task", "pantheon", "claude_code"),
       }),
+      msg("chat-pantheon", "msg_p21", "user", "the lesson card overflows on mobile in pantheon, can you look", 2 * HOUR),
+      msg("chat-pantheon", "msg_p22", "assistant", "The card's title row has `whitespace-nowrap` and a fixed `min-w-[340px]`. On a 375px viewport that pushes the CTA off-screen — dropping the min width and letting the title wrap fixes it.", 2 * HOUR - 3000, {
+        provider: "ollama",
+        route: route("general_question", "pantheon", "local"),
+      }),
+      msg("chat-pantheon", "msg_p23", "user", "ok do it", 2 * HOUR - 60_000),
+      msg("chat-pantheon", "msg_p24", "assistant", "Started a Claude Code agent on **Pantheon** for the lesson card overflow.", 2 * HOUR - 62_000, {
+        route: route("coding_task", "pantheon", "claude_code"),
+      }),
       msg(
-        "c_pantheon",
+        "chat-pantheon",
         "msg_p3",
         "assistant",
         `**Pantheon**: Claude finished. 9 fixed, 3 not fixed.\n\n**Claude needs your answer** (reply with \`@pantheon …\`):\n- ${PANTHEON_QUESTION}`,
@@ -395,80 +462,54 @@ export function mockConversations(
         { provider: "system", route: route("coding_task", "pantheon", "claude_code") },
       ),
     ],
-    c_pantheon2: [
-      msg("c_pantheon2", "msg_p21", "user", "the lesson card overflows on mobile in pantheon, can you look", 2 * HOUR),
-      msg("c_pantheon2", "msg_p22", "assistant", "The card's title row has `whitespace-nowrap` and a fixed `min-w-[340px]`. On a 375px viewport that pushes the CTA off-screen — dropping the min width and letting the title wrap fixes it.", 2 * HOUR - 3000, {
-        provider: "ollama",
-        route: route("general_question", "pantheon", "local"),
-      }),
-      msg("c_pantheon2", "msg_p23", "user", "ok do it", 2 * HOUR - 60_000),
-      msg("c_pantheon2", "msg_p24", "assistant", "Started a Claude Code agent on **Pantheon** for the lesson card overflow.", 2 * HOUR - 62_000, {
-        route: route("coding_task", "pantheon", "claude_code"),
-      }),
-    ],
-    c_pantheon3: [
-      msg("c_pantheon3", "msg_p31", "user", "what should the drill timer say when time runs out?", 3 * DAY),
-      msg("c_pantheon3", "msg_p32", "assistant", "Keep it short and neutral: **“Time — finish your sentence.”** PF judges expect a grace sentence, so it shouldn't feel like a hard cut.", 3 * DAY - 4000, {
-        provider: "gemini",
-        route: route("general_question", "pantheon", "external"),
-      }),
-    ],
-    c_racing2: [
-      msg("c_racing2", "msg_r21", "user", "the ai opponent is way too good on hard, ideas?", 2 * DAY),
-      msg("c_racing2", "msg_r22", "assistant", "Cap its look-ahead to ~0.6s on hard, add a little steering noise, and let it brake 5–10% early into hairpins. That keeps it fast but beatable.", 2 * DAY - 4000, {
-        provider: "ollama",
-        route: route("general_question", "racing-ai", "local"),
-      }),
-    ],
-    c_general2: [
-      msg("c_general2", "msg_g21", "user", "zustand vs redux for a small dashboard?", 5 * HOUR),
-      msg("c_general2", "msg_g22", "assistant", "Zustand. One store file, no providers or reducers, selectors keep re-renders tight. Redux Toolkit only pays off with a big team or heavy middleware needs.", 5 * HOUR - 3000, {
-        provider: "ollama",
-        route: route("general_question", null, "local"),
-      }),
-    ],
-    c_habit: [
-      msg("c_habit", "msg_h1", "user", "MVP scope for a habit tracker app — what's the smallest useful version?", DAY + 5 * HOUR),
-      msg("c_habit", "msg_h2", "assistant", "1. Add a habit (name + days of week)\n2. Tap to check off today\n3. Streak count per habit\n4. Local reminders\n\nSkip accounts, social and charts for v1.", DAY + 5 * HOUR - 5000, {
+    "chat-topic-habit-tracker-app": [
+      msg("chat-topic-habit-tracker-app", "msg_h1", "user", "MVP scope for a habit tracker app — what's the smallest useful version?", DAY + 5 * HOUR),
+      msg("chat-topic-habit-tracker-app", "msg_h2", "assistant", "1. Add a habit (name + days of week)\n2. Tap to check off today\n3. Streak count per habit\n4. Local reminders\n\nSkip accounts, social and charts for v1.", DAY + 5 * HOUR - 5000, {
         provider: "gemini",
         route: route("general_question", null, "external"),
       }),
     ],
-    c_rov: [
-      msg("c_rov", "msg_v1", "user", "why does the opencv build fail on the rov pi?", 4 * DAY),
-      msg("c_rov", "msg_v2", "assistant", "The arm64 wheel for `opencv-python` 4.10 isn't published for Python 3.13. Pin 3.12 or build from source with `-DWITH_FFMPEG=OFF`.", 4 * DAY - 4000, {
+    "chat-rov": [
+      msg("chat-rov", "msg_v1", "user", "why does the opencv build fail on the rov pi?", 4 * DAY),
+      msg("chat-rov", "msg_v2", "assistant", "The arm64 wheel for `opencv-python` 4.10 isn't published for Python 3.13. Pin 3.12 or build from source with `-DWITH_FFMPEG=OFF`.", 4 * DAY - 4000, {
         provider: "ollama",
         route: route("general_question", "rov", "local"),
       }),
     ],
-    c_gens: [
-      msg("c_gens", "msg_g1", "user", "ideas for a better reward function in racing generations", 19 * DAY),
-      msg("c_gens", "msg_g2", "assistant", "Reward progress along the centerline, penalise wall contact and idle time, and add a small bonus for lap time improvement.", 19 * DAY - 5000, {
+    "chat-racing-generations": [
+      msg("chat-racing-generations", "msg_g1", "user", "ideas for a better reward function in racing generations", 19 * DAY),
+      msg("chat-racing-generations", "msg_g2", "assistant", "Reward progress along the centerline, penalise wall contact and idle time, and add a small bonus for lap time improvement.", 19 * DAY - 5000, {
         provider: "gemini",
         route: route("general_question", "racing-generations", "external"),
       }),
     ],
   };
-  const conv = (id: string, title: string, topic: string): Conversation => {
+  for (const list of Object.values(messages)) list.sort((x, y) => (x.created_at < y.created_at ? -1 : 1));
+  const conv = (topic: string, title: string): Conversation => {
+    const id = `chat-${topic}`;
     const list = messages[id];
     return { id, title, topic, created_at: list[0].created_at, updated_at: list[list.length - 1].created_at, message_count: list.length };
   };
   return {
     conversations: [
-      conv("c_status", "Status check", "general"),
-      conv("c_general2", "Zustand vs Redux", "general"),
-      conv("c_racing", "Fix the 3D race against the AI", "racing-ai"),
-      conv("c_racing2", "AI opponent too strong on hard", "racing-ai"),
-      conv("c_pantheon", "Pantheon Supabase bug sweep", "pantheon"),
-      conv("c_pantheon2", "Lesson card overflow on mobile", "pantheon"),
-      conv("c_pantheon3", "Drill timer copy", "pantheon"),
-      conv("c_habit", "Habit tracker MVP scope", "topic-habit-tracker-app"),
-      conv("c_rov", "OpenCV build fails on the ROV Pi", "rov"),
-      conv("c_gens", "Reward function ideas", "racing-generations"),
+      conv("general", "General"),
+      conv("racing-ai", "Racing AI"),
+      conv("pantheon", "Pantheon"),
+      conv("topic-habit-tracker-app", "Habit Tracker App"),
+      conv("rov", "Purdue ROV"),
+      conv("racing-generations", "Racing Generations"),
     ],
     messages,
-    agentConversations: { agt_rac01: "c_racing", agt_pan01: "c_pantheon", agt_tos02: "c_status" },
-    topics: [{ id: "topic-habit-tracker-app", title: "Habit Tracker App", kind: "custom", created_at: iso(now - 3 * DAY) }],
+    agentConversations: { agt_rac01: "chat-racing-ai", agt_pan01: "chat-pantheon", agt_tos02: "chat-general" },
+    topics: [
+      {
+        id: "topic-habit-tracker-app",
+        title: "Habit Tracker App",
+        kind: "custom",
+        created_at: iso(now - 3 * DAY),
+        conversation_id: "chat-topic-habit-tracker-app",
+      },
+    ],
   };
 }
 

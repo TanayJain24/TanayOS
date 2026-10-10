@@ -1,17 +1,18 @@
 "use client";
 
-// Global handlers for the app-wide shortcuts in lib/keybinds (new chat, next/previous chat, sidebar + rail,
+// Global handlers for the app-wide shortcuts in lib/keybinds (new topic, next/previous topic, sidebar + rail,
 // go to…, focus composer, help, verify). Focus mode lives in focus-mode.tsx and ⌘K in command-palette.tsx.
 // Mounted once from components/providers.tsx.
 
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ackShip, newChat, openConversation, openUrl } from "@/lib/actions";
+import { ackShip, openTopic, openUrl, startNewTopic } from "@/lib/actions";
 import { verifyOnStaging } from "@/lib/extension";
 import { useKeybind, useLoadKeybinds } from "@/lib/keybinds";
 import { verifyTarget } from "@/lib/ship";
 import { play } from "@/lib/sound";
 import { useStore } from "@/lib/store";
+import { allTopics, orderTopics, topicOfChat } from "@/lib/topics";
 import type { ShipState } from "@/lib/types";
 
 const SIDEBAR_KEY = "tanayos.sidebar.collapsed"; // same keys the sidebar / rail remember their state under
@@ -53,21 +54,23 @@ export function KeybindHandlers() {
     if (path() !== "/" && path() !== "/chat") router.push("/");
   };
 
+  // the action id stays "newChat" so customised bindings keep working; it now starts a new topic
   useKeybind("newChat", () => {
-    newChat();
-    goChat();
-    focusComposer();
+    startNewTopic();
     play("tick");
   });
 
+  // next / previous topic, in sidebar order (each topic is one chat)
   const stepChat = (dir: 1 | -1) => {
-    const { conversations, activeConversation } = useStore.getState();
-    if (!conversations.length) return false;
-    const i = conversations.findIndex((c) => c.id === activeConversation);
-    const next = i === -1 ? (dir === 1 ? 0 : conversations.length - 1) : i + dir;
-    const target = conversations[Math.max(0, Math.min(conversations.length - 1, next))];
-    if (!target || target.id === activeConversation) return;
-    void openConversation(target.id);
+    const s = useStore.getState();
+    const order = orderTopics(allTopics(s.projects, s.topics), s).filter((t) => !t.archived);
+    if (!order.length) return false;
+    const current = s.activeConversation ? topicOfChat(s.activeConversation, s) : s.draftTopic;
+    const i = order.findIndex((t) => t.id === current);
+    const next = i === -1 ? (dir === 1 ? 0 : order.length - 1) : i + dir;
+    const target = order[Math.max(0, Math.min(order.length - 1, next))];
+    if (!target || target.id === current) return;
+    void openTopic(target.id);
     goChat();
   };
   useKeybind("nextChat", () => stepChat(1));

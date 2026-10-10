@@ -65,22 +65,30 @@ interface State {
   events: TanayEvent[]; // newest first
   usage: ClaudeUsageSnapshot | null;
   models: ModelInfo[];
-  /** Messages of the active conversation only, oldest first. */
+  /** Messages of the active conversation only, oldest first (the loaded pages: newest page first, older ones on scroll). */
   chat: ChatMessage[];
   chatPending: boolean;
+  /** Older messages exist before `chat[0]` (load them with `before`). */
+  chatHasMore: boolean;
+  /** An older page is loading. */
+  chatLoadingOlder: boolean;
+  /** topic id → its single chat's conversation id (GET /topics `conversation_id`; empty on older servers). */
+  topicChats: Record<string, string>;
+  /** The sidebar's "New topic" name field is open (⌘⇧O / the palette open it from anywhere). */
+  creatingTopic: boolean;
   /** Conversation list, newest (updated_at) first. */
   conversations: Conversation[];
-  /** null = a fresh, not-yet-created "New chat". */
+  /** The open topic chat; null = a topic whose chat doesn't exist yet (older server; created on the first message). */
   activeConversation: string | null;
   /** Conversations that got a message while not open. */
   unread: Record<string, boolean>;
   /** Custom topics (GET /topics; projects + general are implicit). */
   topics: Topic[];
-  /** Topic for the next "New chat" (the folder's "+"), until its conversation exists. */
+  /** Topic of the open chat while its conversation doesn't exist yet (older server). */
   draftTopic: string | null;
   /** Assistant reply id → move chip, for exchanges moved this session. */
   moveChips: Record<string, MoveChip>;
-  /** Sidebar topic folders the user opened (true) / closed (false); unset = default. Remembered per browser. */
+  /** Sidebar groups the user opened (true) / closed (false), e.g. "Archived"; unset = default. Remembered per browser. */
   folderOpen: Record<string, boolean>;
   /** Desktop: sidebar collapsed to icons. */
   sidebarCollapsed: boolean;
@@ -171,6 +179,10 @@ export const useStore = create<State>((set) => ({
   models: [],
   chat: [],
   chatPending: false,
+  chatHasMore: false,
+  chatLoadingOlder: false,
+  topicChats: {},
+  creatingTopic: false,
   conversations: [],
   activeConversation: null,
   unread: {},

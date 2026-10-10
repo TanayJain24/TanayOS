@@ -12,7 +12,15 @@ export interface ChatTheme {
   /** Solid base color. */
   base: string;
   /** Background image: `cover` = full-bleed (blurred + darkened), `watermark` = centered at a fixed size, faint. */
-  image?: { src: string; fit: "cover" | "watermark"; blur?: number; opacity?: number; size?: number };
+  image?: {
+    src: string;
+    fit: "cover" | "watermark";
+    blur?: number;
+    opacity?: number;
+    size?: number;
+    /** A logo on a white background: invert it (white → black, linework → light, hue kept) and screen-blend it so the black vanishes. */
+    invert?: boolean;
+  };
   /** CSS background layered on top (gradients: darkening, tint, vignette). */
   overlay: string;
   accent: string;
@@ -56,12 +64,14 @@ const DEFAULTS: Record<string, Omit<ChatTheme, "key">> = {
   },
   rov: {
     mode: "dark",
-    base: "#021a1f",
+    base: "#03141a", // deep teal / black
+    // Purdue ROV logo (black + gold on white): inverted + screen-blended so only the light linework shows
+    image: { src: "/themes/rov.png", fit: "watermark", opacity: 0.15, size: 300, invert: true },
     overlay:
       "radial-gradient(ellipse 90% 60% at 50% -15%, rgb(92 225 200 / 0.22), transparent 70%), " +
       "linear-gradient(180deg, rgb(4 52 60 / 0.55) 0%, rgb(2 26 34 / 0.2) 45%, rgb(1 8 14 / 0.85) 100%), " +
       VIGNETTE,
-    accent: "#5ce1c8",
+    accent: "#CFB991", // Purdue gold
     rich: true,
     fx: "underwater",
   },
@@ -132,6 +142,12 @@ export function chatTheme(topic: TopicInfo, project?: Project | null): ChatTheme
   }
   if (fromConfig?.accent) theme = { ...theme, accent: fromConfig.accent };
   return { ...theme, key: `${topic.id}:${theme.image?.src ?? theme.base}` };
+}
+
+/** A built-in logo to use as a topic's small sidebar cover (alias-aware). */
+export function coverLogoOf(topicId: string): { src: string; invert: boolean; base: string } | undefined {
+  const t = DEFAULTS[ALIASES[topicId] ?? topicId];
+  return t?.image?.invert ? { src: t.image.src, invert: true, base: t.base } : undefined;
 }
 
 /** Built-in look for a topic id (alias-aware), for folder covers etc. */

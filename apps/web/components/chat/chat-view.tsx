@@ -3,8 +3,7 @@
 import type { CSSProperties } from "react";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { moveConversation, sendChat } from "@/lib/actions";
-import { notifyError } from "@/lib/notify";
+import { openTopic, sendChat } from "@/lib/actions";
 import { useStore } from "@/lib/store";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ChatComposer } from "./chat-composer";
@@ -18,17 +17,16 @@ import { TopicPicker, useCurrentTopic } from "./topic-picker";
 const SUGGESTIONS = ["/status", "What's running on Pantheon?", "/usage", "Fix the lesson card overflow on mobile in pantheon"];
 const COLUMN = "mx-auto w-full max-w-[760px] px-4 sm:px-6";
 
-/** Which topic this chat files under — follow-ups default to its project. Click to move the chat elsewhere. */
+/** The open topic (each topic is one long chat) — follow-ups default to its project. Click to switch topics. */
 function TopicPill() {
   const topic = useCurrentTopic();
-  const active = useStore((s) => s.activeConversation);
-  const title = useStore((s) => s.conversations.find((c) => c.id === s.activeConversation)?.title);
+  const count = useStore((s) => s.conversations.find((c) => c.id === s.activeConversation)?.message_count ?? 0);
   const [open, setOpen] = useState(false);
   return (
     <div className="flex min-w-0 items-center gap-2">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          aria-label={`Topic: ${topic.title}. Change topic`}
+          aria-label={`Topic: ${topic.title}. Switch topic`}
           className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-black/35 py-1 pr-2 pl-1.5 text-[12px] text-white/85 backdrop-blur-md transition-colors hover:border-white/20 hover:bg-black/50"
         >
           <FolderCover topic={topic} active />
@@ -45,17 +43,17 @@ function TopicPill() {
               <>No default project here — @mention one to target it.</>
             )}
           </p>
-          <div className="px-2 pb-1 font-mono text-[10px] tracking-widest text-white/35 uppercase">{active ? "Move this chat to" : "Start this chat in"}</div>
+          <div className="px-2 pb-1 font-mono text-[10px] tracking-widest text-white/35 uppercase">Switch topic</div>
           <TopicPicker
             current={topic.id}
             onPick={(id) => {
               setOpen(false);
-              if (id !== topic.id) moveConversation(active, id).catch((err) => notifyError("Couldn't move the chat", err));
+              if (id !== topic.id) void openTopic(id);
             }}
           />
         </PopoverContent>
       </Popover>
-      {title && <span className="min-w-0 truncate text-[12px] text-white/40">{title}</span>}
+      {count > 0 && <span className="min-w-0 truncate font-mono text-[11px] text-white/30">{count} messages</span>}
     </div>
   );
 }
@@ -88,7 +86,9 @@ export function ChatView() {
       </div>
       {empty ? (
         <div className={`${COLUMN} flex flex-1 flex-col items-center justify-center gap-4 text-center`}>
-          <p className="text-xl font-medium tracking-tight text-white/85">What are we working on?</p>
+          <p className="text-xl font-medium tracking-tight text-white/85">
+            {topic.kind === "general" ? "What are we working on?" : `Start the ${topic.title} chat`}
+          </p>
           <div className="flex flex-wrap justify-center gap-2">
             {SUGGESTIONS.map((s) => (
               <button

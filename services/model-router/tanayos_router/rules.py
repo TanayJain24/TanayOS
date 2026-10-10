@@ -260,6 +260,7 @@ _SITE_ACTION = _c(
     rf"\b{_SITE}\b.*\b(is\s*n'?t|isnt|not|won'?t|doesn'?t|stopped|down|dead|broken|expired|timed?\s*out)\b.*\b(work|working|load|loading|up|running|respond|responding|open|opening)?",
     rf"\b(refresh|reload|restart|start|boot|bring\s+up|spin\s+up|relaunch|kick)\b.*\b{_SITE}\b",
     rf"\b{_SITE}\b.*\b(refresh|reload|restart|start|bring\s+(it\s+)?up)\b",
+    rf"\b(open|pull\s+up|bring\s+up|show\s+me|launch|go\s+to)\b(\s+up)?\b.*\b{_SITE}\b",
 )
 _CODE_WORDS = _c(r"\b(agent|page|screen|bug|error|crash|exception|feature|component|function|api|endpoint|layout|button|style|css|test|migration|schema)\b")
 
@@ -414,7 +415,7 @@ def apply_rules(
             return dec("system_query", 0.9, "asks about running agents / tasks / project state")
 
     # 4. deterministic commands ("stop the agents", "start the dev server for pantheon")
-    if _any(_COMMAND, low):
+    if _any(_COMMAND, low) and not (coding_signal and re.search(r"\b(fix|implement|add|change|debug|refactor|update)\b", low)):
         if not low.startswith("open") or project is not None:
             return dec("command", 0.85, "start/stop/open command")
 

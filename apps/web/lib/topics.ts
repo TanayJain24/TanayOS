@@ -49,3 +49,83 @@ export const topicSlug = (title: string) =>
       .replace(/^-+|-+$/g, "")
       .slice(0, 40) || "untitled"
   }`;
+
+/* ------------------------------ one chat per topic ------------------------------ */
+
+/** The slice of the store the topic ↔ chat lookups need. */
+export interface TopicChatState {
+  conversations: Conversation[];
+  /** topic id → its canonical conversation id (GET /topics `conversation_id`). */
+  topicChats: Record<string, string>;
+  projects: Project[];
+  topics: Topic[];
+}
+
+/** Canonical chat id the mock (and the new server) uses for a topic. */
+export const canonicalChatId = (topicId: string) => `chat-${topicId}`;
+
+/**
+ * The topic's single chat: `conversation_id` from GET /topics, else (older server) its most recently updated
+ * conversation. null = it has no chat yet.
+ */
+export function topicChatId(topicId: string, s: TopicChatState): string | null {
+  const known = s.topicChats[topicId];
+  if (known) return known;
+  let best: Conversation | null = null;
+  for (const c of s.conversations) {
+    if (topicOf(c, s.projects, s.topics) !== topicId) continue;
+    if (!best || c.updated_at > best.updated_at) best = c;
+  }
+  return best?.id ?? null;
+}
+
+/** Topic a conversation belongs to (canonical chats first, then the conversation's own `topic`). */
+export function topicOfChat(id: string | null | undefined, s: TopicChatState): string {
+  if (!id) return GENERAL;
+  for (const [topic, conv] of Object.entries(s.topicChats)) {
+    if (conv === id && (topic === GENERAL || s.projects.some((p) => p.id === topic) || s.topics.some((t) => t.id === topic))) return topic;
+  }
+  return topicOf(
+    s.conversations.find((c) => c.id === id),
+    s.projects,
+    s.topics,
+  );
+}
+
+export interface TopicActivity {
+  /** Last message time (ISO), "" when the chat is empty. */
+  updated: string;
+  messages: number;
+  /** Every conversation filed under the topic (one on new servers; older servers may still have several). */
+  ids: string[];
+}
+
+export function topicActivity(topicId: string, s: TopicChatState): TopicActivity {
+  const ids = new Set<string>();
+  const canonical = s.topicChats[topicId];
+  if (canonical) ids.add(canonical);
+  let updated = "";
+  let messages = 0;
+  for (const c of s.conversations) {
+    if (c.id !== canonical && topicOf(c, s.projects, s.topics) !== topicId) continue;
+    ids.add(c.id);
+    if (!c.message_count) continue;
+    messages += c.message_count;
+    if (c.updated_at > updated) updated = c.updated_at;
+  }
+  return { updated, messages, ids: [...ids] };
+}
+
+/** Sidebar order: projects by most recent activity, then General, then custom topics (archived ones last). */
+export function orderTopics(all: TopicInfo[], s: TopicChatState): TopicInfo[] {
+  const lastActivity = new Map(s.projects.map((p) => [p.id, p.last_activity ?? ""]));
+  const recency = new Map(
+    all.map((t) => {
+      const chat = topicActivity(t.id, s).updated;
+      const p = lastActivity.get(t.id) ?? "";
+      return [t.id, chat > p ? chat : p];
+    }),
+  );
+  const rank = (t: TopicInfo) => (t.archived ? 3 : t.kind === "project" ? 0 : t.kind === "general" ? 1 : 2);
+  return [...all].sort((a, b) => rank(a) - rank(b) || (recency.get(b.id) ?? "").localeCompare(recency.get(a.id) ?? ""));
+}

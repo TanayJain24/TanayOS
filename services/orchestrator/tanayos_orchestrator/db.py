@@ -84,6 +84,11 @@ CREATE TABLE IF NOT EXISTS topics (  -- user-created custom topics (projects + "
     color TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS conversation_aliases (  -- old conversation id -> the canonical topic chat it was merged into
+    old_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -130,8 +135,17 @@ NEW_CHAT_TITLE = "New chat"
 GENERAL_TOPIC = "general"
 CUSTOM_TOPIC_PREFIX = "topic-"
 TOPICS_MIGRATION = "topics_v1"
+ONE_CHAT_MIGRATION = "one_chat_per_topic_v1"
+CANONICAL_PREFIX = "chat-"
+GENERAL_TITLE = "General"
+LEGACY_DEFAULT = "default"
 ACTIVE_AGENT_STATUSES = ("QUEUED", "STARTING", "RUNNING", "WAITING")
 OPEN_TASK_STATUSES = ("TODO", "IN_PROGRESS", "BLOCKED", "WAITING")
+
+
+def canonical_chat_id(topic: str | None) -> str:
+    """The single chat of a topic: `chat-<topic-id>` (docs/CONTRACTS.md "One chat per topic")."""
+    return CANONICAL_PREFIX + (topic or GENERAL_TOPIC)
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -164,6 +178,10 @@ class Database:
         return {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
     def _migrate(self) -> None:
+        self._migrate_topics()
+        self._migrate_one_chat()
+
+    def _migrate_topics(self) -> None:
         """Idempotent: add conversations.topic / auto_created, then (once, recorded in `meta`) file every existing
         conversation under the project most of its routed user messages targeted (ties / none -> general)."""
         cols = self._columns("conversations")
@@ -201,6 +219,90 @@ class Database:
             self.conn.execute("ROLLBACK")
             raise
 
+    def _migrate_one_chat(self) -> None:
+        """Once (recorded in `meta`): merge every topic's conversations into its canonical chat `chat-<topic>`.
+        Messages keep their created_at (so order is preserved), chat_origins follow, emptied conversations are
+        deleted and their ids recorded in `conversation_aliases` (old clients keep working). Safe to re-run."""
+        if self.conn.execute("SELECT 1 FROM meta WHERE key=?", (ONE_CHAT_MIGRATION,)).fetchone():
+            return
+        self._ensure_conversation_rows()
+        stray = self.conn.execute(
+            "SELECT COUNT(*) FROM conversations WHERE id != ? || COALESCE(topic, ?)",
+            (CANONICAL_PREFIX, GENERAL_TOPIC)).fetchone()[0]
+        if stray:
+            self._backup("onechat")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._merge_into_canonical()
+            self.conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", (ONE_CHAT_MIGRATION, iso(now())))
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
+
+    def _backup(self, tag: str) -> Path | None:
+        """Copy the DB next to itself (`<name>.bak-<tag>-<ts>`) before a data migration. Best effort."""
+        if str(self.path) in ("", ":memory:"):
+            return None
+        dest = self.path.with_name(f"{self.path.name}.bak-{tag}-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        try:
+            if dest.exists():
+                return dest
+            target = sqlite3.connect(str(dest))
+            try:
+                self.conn.backup(target)
+            finally:
+                target.close()
+            return dest
+        except Exception:  # never block startup on a backup
+            return None
+
+    def _merge_into_canonical(self) -> dict[str, dict[str, Any]]:
+        """Inside a transaction. Returns {topic: {canonical, merged: [old ids], messages}} (for reports/tests)."""
+        report: dict[str, dict[str, Any]] = {}
+        convs = self.conn.execute(
+            "SELECT id, topic, created_at, updated_at FROM conversations ORDER BY created_at, rowid").fetchall()
+        by_topic: dict[str, list[sqlite3.Row]] = {}
+        for c in convs:
+            by_topic.setdefault(c["topic"] or GENERAL_TOPIC, []).append(c)
+        ts = iso(now())
+        for topic, rows in by_topic.items():
+            canon = canonical_chat_id(topic)
+            created = min(r["created_at"] for r in rows)
+            updated = max(r["updated_at"] for r in rows)
+            self.conn.execute(
+                "INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at,topic,auto_created)"
+                " VALUES (?,?,1,?,?,?,0)", (canon, self.topic_title(topic), created, updated, topic))
+            self.conn.execute(
+                "UPDATE conversations SET title=?, titled=1, auto_created=0, topic=?,"
+                " created_at=MIN(created_at, ?), updated_at=MAX(updated_at, ?) WHERE id=?",
+                (self.topic_title(topic), topic, created, updated, canon))
+            merged = []
+            for r in rows:
+                old = r["id"]
+                if old == canon:
+                    continue
+                for m in self.conn.execute("SELECT id, data FROM chat_messages WHERE conversation_id=?",
+                                           (old,)).fetchall():
+                    try:
+                        data = json.loads(m["data"])
+                        data["conversation_id"] = canon
+                        data_s = json.dumps(data)
+                    except (TypeError, ValueError, AttributeError):
+                        data_s = m["data"]
+                    self.conn.execute("UPDATE chat_messages SET conversation_id=?, data=? WHERE id=?",
+                                      (canon, data_s, m["id"]))
+                self.conn.execute("UPDATE chat_origins SET conversation_id=? WHERE conversation_id=?", (canon, old))
+                self.conn.execute("UPDATE conversation_aliases SET conversation_id=? WHERE conversation_id=?",
+                                  (canon, old))
+                self.conn.execute("INSERT OR REPLACE INTO conversation_aliases(old_id,conversation_id,created_at)"
+                                  " VALUES (?,?,?)", (old, canon, ts))
+                self.conn.execute("DELETE FROM conversations WHERE id=?", (old,))
+                merged.append(old)
+            n = self.conn.execute("SELECT COUNT(*) FROM chat_messages WHERE conversation_id=?", (canon,)).fetchone()[0]
+            report[topic] = {"canonical": canon, "merged": merged, "messages": n}
+        return report
+
     # ---- low level ----
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -235,6 +337,8 @@ class Database:
                 "UPDATE projects SET name=?, path=?, config=?, description=?, updated_at=? WHERE id=?",
                 (cfg.name, cfg.path, cfg_json, cfg.description, ts, cfg.id),
             )
+        self.execute("UPDATE conversations SET title=? WHERE id=? AND title != ?",
+                     (cfg.name, canonical_chat_id(cfg.id), cfg.name))
 
     def project_rows(self) -> list[sqlite3.Row]:
         return self.query("SELECT * FROM projects ORDER BY name COLLATE NOCASE")
@@ -340,9 +444,88 @@ class Database:
 
     # ---- conversations ----
     def _conversation_dict(self, row: sqlite3.Row, count: int) -> dict[str, Any]:
+        topic = row["topic"] or GENERAL_TOPIC
         return {"id": row["id"], "title": row["title"], "created_at": row["created_at"],
                 "updated_at": row["updated_at"], "message_count": count,
-                "topic": row["topic"] or GENERAL_TOPIC}
+                "topic": topic, "canonical": row["id"] == canonical_chat_id(topic)}
+
+    # ---- one chat per topic ----
+    def topic_title(self, topic: str | None) -> str:
+        """General / the project's name / the custom topic's title (falls back to the id)."""
+        topic = topic or GENERAL_TOPIC
+        if topic == GENERAL_TOPIC:
+            return GENERAL_TITLE
+        row = self.one("SELECT title FROM topics WHERE id=?", (topic,))
+        if row is not None:
+            return row["title"]
+        row = self.one("SELECT name FROM projects WHERE id=?", (topic,))
+        return row["name"] if row is not None else topic
+
+    def is_canonical(self, conversation_id: str) -> bool:
+        row = self.one("SELECT topic FROM conversations WHERE id=?", (conversation_id,))
+        return row is not None and conversation_id == canonical_chat_id(row["topic"])
+
+    def ensure_topic_chat(self, topic: str | None, title: str | None = None) -> str:
+        """Create the topic's canonical chat if missing (title = the topic title); returns its id."""
+        topic = topic or GENERAL_TOPIC
+        cid = canonical_chat_id(topic)
+        ts = iso(now())
+        self.execute("INSERT OR IGNORE INTO conversations(id,title,titled,created_at,updated_at,topic,auto_created)"
+                     " VALUES (?,?,1,?,?,?,0)", (cid, title or self.topic_title(topic), ts, ts, topic))
+        return cid
+
+    def alias_target(self, conversation_id: str) -> str | None:
+        row = self.one("SELECT conversation_id FROM conversation_aliases WHERE old_id=?", (conversation_id,))
+        return row["conversation_id"] if row is not None else None
+
+    def resolve_conversation(self, conversation_id: str | None) -> str | None:
+        """Old ids merged away by the one-chat migration -> their topic's canonical chat; the legacy "default"
+        (when nothing else claims it) -> chat-general; an existing conversation -> itself; unknown -> None."""
+        cid = (conversation_id or "").strip() or LEGACY_DEFAULT
+        target = self.alias_target(cid)
+        if target is not None:
+            return target
+        if self.one("SELECT 1 FROM conversations WHERE id=?", (cid,)) is not None:
+            return cid
+        if cid == LEGACY_DEFAULT and not self.one("SELECT 1 FROM chat_messages WHERE conversation_id=?", (cid,)):
+            return self.ensure_topic_chat(GENERAL_TOPIC)
+        return None
+
+    def clear_conversation(self, conversation_id: str) -> int:
+        """Delete a chat's messages but keep the chat (canonical chats can't be deleted). Returns how many."""
+        with self._lock:
+            n = self.execute("DELETE FROM chat_messages WHERE conversation_id=?", (conversation_id,)).rowcount
+            self.execute("UPDATE conversations SET updated_at=? WHERE id=?", (iso(now()), conversation_id))
+        return n
+
+    def chat_page(self, conversation_id: str, limit: int = 50,
+                  before: str | None = None) -> tuple[list[ChatMessage], bool]:
+        """Up to `limit` messages before `before` (a message id, or an ISO timestamp), oldest first, plus whether
+        older ones exist. No `before` -> the newest page."""
+        sql, params = "SELECT data FROM chat_messages WHERE conversation_id=?", [conversation_id]
+        if before:
+            ref = self.one("SELECT created_at, rowid FROM chat_messages WHERE id=?", (before,))
+            if ref is not None:
+                sql += " AND (created_at < ? OR (created_at = ? AND rowid < ?))"
+                params += [ref["created_at"], ref["created_at"], ref["rowid"]]
+            else:
+                raw = before.strip().replace("Z", "+00:00")
+                dt = None
+                for cand in (raw, raw[:19] + raw[19:].replace(" ", "+")):  # a "+" decoded to " " in a query string
+                    try:
+                        dt = datetime.fromisoformat(cand)
+                        break
+                    except ValueError:
+                        continue
+                if dt is None:
+                    raise ValueError(f"before must be a message id or an ISO timestamp, got {before!r}")
+                sql += " AND created_at < ?"
+                params.append(iso(dt))
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        params.append(limit + 1)
+        rows = self.query(sql, params)
+        has_more = len(rows) > limit
+        return [ChatMessage.model_validate_json(r["data"]) for r in reversed(rows[:limit])], has_more
 
     def create_conversation(self, conversation_id: str, title: str = NEW_CHAT_TITLE, topic: str = GENERAL_TOPIC,
                             *, auto_created: bool = False) -> dict[str, Any]:
@@ -385,7 +568,7 @@ class Database:
         row = self.one("SELECT topic FROM conversations WHERE id=?", (conversation_id,))
         return (row["topic"] if row is not None else None) or GENERAL_TOPIC
 
-    def latest_conversation_in_topic(self, topic: str, exclude: str | None = None) -> str | None:
+    def latest_conversation_in_topic(self, topic: str, exclude: str | None = None) -> str | None:  # legacy
         row = self.one("SELECT id FROM conversations WHERE topic=? AND id IS NOT ? ORDER BY updated_at DESC, rowid DESC"
                        " LIMIT 1", (topic, exclude))
         return row["id"] if row is not None else None
@@ -454,21 +637,37 @@ class Database:
         return self.custom_topic(topic_id)  # type: ignore[return-value]
 
     def rename_topic(self, topic_id: str, title: str) -> sqlite3.Row | None:
-        self.execute("UPDATE topics SET title=? WHERE id=?", (title, topic_id))
+        with self._lock:
+            self.execute("UPDATE topics SET title=? WHERE id=?", (title, topic_id))
+            self.execute("UPDATE conversations SET title=?, titled=1 WHERE id=?", (title, canonical_chat_id(topic_id)))
         return self.custom_topic(topic_id)
 
-    def delete_topic(self, topic_id: str) -> int:
-        """Delete a custom topic; its chats move to general. Returns how many chats moved."""
+    def delete_topic(self, topic_id: str) -> dict[str, int]:
+        """Delete a custom topic together with its chat(s) and their messages (the UI confirms first).
+        Returns {"conversations": n, "messages": n}."""
         with self._lock:
-            n = self.execute("UPDATE conversations SET topic=? WHERE topic=?", (GENERAL_TOPIC, topic_id)).rowcount
+            ids = [r["id"] for r in self.query("SELECT id FROM conversations WHERE topic=?", (topic_id,))]
+            msgs = 0
+            for cid in ids:
+                msgs += self.execute("DELETE FROM chat_messages WHERE conversation_id=?", (cid,)).rowcount
+                self.execute("DELETE FROM chat_origins WHERE conversation_id=?", (cid,))
+                self.execute("DELETE FROM conversation_aliases WHERE conversation_id=?", (cid,))
+            self.execute("DELETE FROM conversations WHERE topic=?", (topic_id,))
             self.execute("DELETE FROM topics WHERE id=?", (topic_id,))
-        return n
+        return {"conversations": len(ids), "messages": msgs}
 
-    def topic_stats(self) -> dict[str, tuple[int, str | None]]:
-        """{topic: (conversation_count, latest updated_at)}"""
+    def topic_stats(self) -> dict[str, dict[str, Any]]:
+        """{topic: {conversation_count, updated_at, message_count, last_message_at}}"""
         self._ensure_conversation_rows()
-        return {r["topic"]: (r["n"], r["u"]) for r in self.query(
-            "SELECT topic, COUNT(*) AS n, MAX(updated_at) AS u FROM conversations GROUP BY topic")}
+        out: dict[str, dict[str, Any]] = {}
+        for r in self.query("SELECT topic, COUNT(*) AS n, MAX(updated_at) AS u FROM conversations GROUP BY topic"):
+            out[r["topic"]] = {"conversation_count": r["n"], "updated_at": r["u"], "message_count": 0,
+                               "last_message_at": None}
+        for r in self.query("SELECT c.topic, COUNT(m.id) AS n, MAX(m.created_at) AS last FROM chat_messages m"
+                            " JOIN conversations c ON c.id = m.conversation_id GROUP BY c.topic"):
+            if r["topic"] in out:
+                out[r["topic"]].update(message_count=r["n"], last_message_at=r["last"])
+        return out
 
     def rename_conversation(self, conversation_id: str, title: str) -> dict[str, Any] | None:
         if self.get_conversation(conversation_id) is None:
@@ -500,17 +699,15 @@ class Database:
                          (ref_id, conversation_id, iso(now())))
 
     def origin_conversation(self, *ref_ids: str | None, topic: str | None = None) -> str | None:
-        """Conversation that started the given agent/task ids (first match); else the most recently updated chat in
-        `topic` (the project), else the most recently updated one."""
+        """Conversation that started the given agent/task ids (first match; merged ids resolve to their canonical
+        chat); else `topic`'s canonical chat (created on demand), else the most recently updated one."""
         for ref in ref_ids:
             if ref:
                 row = self.one("SELECT conversation_id FROM chat_origins WHERE ref_id=?", (ref,))
                 if row is not None:
-                    return row["conversation_id"]
+                    return self.alias_target(row["conversation_id"]) or row["conversation_id"]
         if topic:
-            conv = self.latest_conversation_in_topic(topic)
-            if conv:
-                return conv
+            return self.ensure_topic_chat(topic)
         row = self.one("SELECT id FROM conversations ORDER BY updated_at DESC, rowid DESC LIMIT 1")
         return row["id"] if row is not None else None
 

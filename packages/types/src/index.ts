@@ -263,12 +263,13 @@ export interface ChatRequest {
 }
 
 export interface Conversation {
-  id: string; // "default" is the legacy conversation
-  title: string; // "New chat" until the first user message auto-titles it (or PATCH renames it)
+  id: string; // "chat-<topic>" (one chat per topic); old ids are aliased to it server-side
+  title: string; // canonical chats are named after their topic
   created_at: string;
   updated_at: string;
   message_count: number;
   topic: string; // project id | "general" | custom "topic-<slug>"
+  canonical?: boolean; // true for the topic's single chat (can be cleared, not deleted)
 }
 
 export interface Topic {
@@ -277,8 +278,31 @@ export interface Topic {
   kind: "project" | "general" | "custom";
   color?: string | null;
   created_at?: string | null;
+  conversation_id?: string | null; // the topic's single chat: "chat-<id>"
   conversation_count: number;
-  updated_at?: string | null; // most recently updated chat in the topic
+  message_count?: number;
+  updated_at?: string | null; // the topic chat's updated_at
+  last_message_at?: string | null; // newest message (unread = last_message_at > last seen)
+}
+
+/** GET /chat/history?conversation_id&before=<msg id | ISO ts>&limit=50 (or &paged=1 for the newest page). */
+export interface ChatHistoryPage {
+  conversation_id: string; // resolved (canonical) chat id
+  messages: ChatMessage[]; // oldest first
+  has_more: boolean; // older messages exist before messages[0]
+}
+
+/** POST /conversations/{id}/clear */
+export interface ConversationCleared extends Conversation {
+  cleared: number;
+}
+
+/** DELETE /topics/{id} (custom only; deletes its chat + messages) */
+export interface TopicDeleted {
+  deleted: string;
+  deleted_conversation_id: string;
+  deleted_messages: number;
+  moved_to_general: 0;
 }
 
 export interface ChatMove {

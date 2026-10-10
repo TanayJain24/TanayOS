@@ -334,6 +334,15 @@ export interface Topic {
   created_at?: string;
   conversation_count?: number;
   updated_at?: string | null;
+  /** The topic's single, long-running chat (`chat-<topic-id>`). Older servers omit it. */
+  conversation_id?: string | null;
+}
+
+/** One page of GET /chat/history (oldest first). */
+export interface ChatHistoryPage {
+  messages: ChatMessage[];
+  /** More (older) messages exist before the first one. */
+  has_more: boolean;
 }
 
 /** Set on an assistant reply when the exchange was filed into another chat. */

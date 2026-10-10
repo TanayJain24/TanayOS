@@ -2,6 +2,7 @@ import { API_URL } from "./config";
 import type {
   Agent,
   AttentionKind,
+  ChatHistoryPage,
   ChatMessage,
   ChatRequest,
   ClaudeUsageSnapshot,
@@ -79,6 +80,21 @@ export interface ProjectDetail {
 }
 
 const pid = (id: string) => encodeURIComponent(id);
+
+type RawHistory = ChatMessage[] | { messages?: ChatMessage[]; has_more?: boolean };
+const byTime = (a: ChatMessage, b: ChatMessage) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0);
+
+/** GET /chat/history, whichever shape the server answers with (a bare list on older servers, or {messages, has_more}). */
+async function historyPage(conversationId: string, limit: number, before?: string | null): Promise<ChatHistoryPage> {
+  // paged=1 → {conversation_id, messages, has_more}; older servers ignore it and answer a plain list
+  const q = new URLSearchParams({ conversation_id: conversationId, limit: String(limit), paged: "1" });
+  if (before) q.set("before", before);
+  const raw = await request<RawHistory>(`/chat/history?${q}`);
+  const list = Array.isArray(raw) ? raw : (raw?.messages ?? []);
+  const messages = [...list].sort(byTime);
+  const has_more = !Array.isArray(raw) && typeof raw?.has_more === "boolean" ? raw.has_more : list.length >= limit;
+  return { messages, has_more };
+}
 
 export interface QueuedStart {
   queued: true;
@@ -167,8 +183,13 @@ export const api = {
   renameTopic: (id: string, title: string) => request<Topic>(`/topics/${encodeURIComponent(id)}`, { method: "PATCH", body: json({ title }) }),
   deleteTopic: (id: string) => request<unknown>(`/topics/${encodeURIComponent(id)}`, { method: "DELETE" }),
   deleteConversation: (id: string) => request<unknown>(`/conversations/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  chatHistory: (conversationId = "default", limit = 200) =>
-    request<ChatMessage[]>(`/chat/history?conversation_id=${encodeURIComponent(conversationId)}&limit=${limit}`),
+  /** The newest `limit` messages (oldest first). */
+  chatHistory: async (conversationId = "default", limit = 200) => (await historyPage(conversationId, limit)).messages,
+  /** One page of a long chat: the newest page, or the page before `before` (a message id or ISO timestamp). */
+  chatPage: (conversationId: string, opts: { limit?: number; before?: string | null } = {}) =>
+    historyPage(conversationId, opts.limit ?? 50, opts.before),
+  /** Delete a topic chat's messages (the chat itself stays). */
+  clearConversation: (id: string) => request<unknown>(`/conversations/${encodeURIComponent(id)}/clear`, { method: "POST" }),
 
   models: () => request<ModelInfo[]>("/models"),
   claudeUsage: () => request<ClaudeUsageSnapshot>("/usage/claude"),

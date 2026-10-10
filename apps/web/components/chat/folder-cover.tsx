@@ -5,7 +5,7 @@
 // effects are off/subtle. Other topics keep their theme badge (thumbnail or colored dot).
 
 import { useEffects } from "@/lib/effects";
-import { themeFxOf } from "@/lib/themes";
+import { coverLogoOf, themeFxOf } from "@/lib/themes";
 import type { TopicInfo } from "@/lib/topics";
 import { cn } from "@/lib/utils";
 import { ThemeBadge } from "./chat-theme";
@@ -25,6 +25,24 @@ export function FolderCover({ topic, className, active }: { topic: TopicInfo; cl
   const fx = useEffects();
   const fxName = themeFxOf(topic.id);
   const cover = fxName ? COVER[fxName] : undefined;
+  const logo = coverLogoOf(topic.id);
+  if (logo)
+    return (
+      <span
+        aria-hidden
+        className={cn("relative inline-flex size-3.5 shrink-0 overflow-hidden rounded-[4px] ring-1 ring-white/15", className)}
+        style={{ background: logo.base }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={logo.src}
+          alt=""
+          draggable={false}
+          className="size-full scale-[1.15] object-contain"
+          style={logo.invert ? { filter: "invert(1) hue-rotate(180deg)", mixBlendMode: "screen" } : undefined}
+        />
+      </span>
+    );
   if (!cover) return <ThemeBadge topic={topic} className={className} />;
   const anim = fx.full || (fx.on && active);
   const a = (css: string) => (anim ? css : undefined);

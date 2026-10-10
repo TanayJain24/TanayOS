@@ -81,7 +81,8 @@ def test_run_with_question_glows_and_clears(ship_env, monkeypatch):
         st = wait_for(lambda: (s := ship(c))["stage"] in ("ready_to_push", "failed", "checks_failed") and s)
         assert st["stage"] == "ready_to_push" and st["ready_notice"] is True
         assert st["questions"] == ["Which table do you mean: drills or practice_runs?"]
-        assert "**Claude needs your answer**" in c.get("/api/chat/history").json()[-1]["content"]
+        hist = c.get("/api/chat/history", params={"conversation_id": "chat-shipdemo"}).json()  # no origin -> project chat
+        assert "**Claude needs your answer**" in hist[-1]["content"]
 
         items, order = _attention(c)
         assert order == ["needs_answer", "ready_to_push", "task_done"]  # most urgent first

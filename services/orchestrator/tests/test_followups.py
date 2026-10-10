@@ -105,10 +105,10 @@ def test_real_log_sequence(fu):
     assert b1["route"]["intent"] == "coding_task" and b1["route"]["project"] == "tanayos", b1
     assert b1["route"]["decided_by"] == "rules" and b1["agent_id"], b1  # confident -> started, no plan
     assert "bottom bar" in started_prompt(fu, b1["agent_id"])
-    # typed in the general "default" chat, names TanayOS -> filed into a new TanayOS topic chat (the UI follows)
-    assert b1["moved"]["from_conversation_id"] == "default" and b1["moved"]["topic"] == "tanayos"
+    # typed in the legacy "default" chat (= General), names TanayOS -> filed into the TanayOS chat (the UI follows)
+    assert b1["moved"]["from_conversation_id"] == "chat-general" and b1["moved"]["topic"] == "tanayos"
     conv = b1["conversation_id"]
-    assert conv == b1["moved"]["to_conversation_id"] != "default"
+    assert conv == b1["moved"]["to_conversation_id"] == "chat-tanayos"
 
     b2 = say(fu, M2, conv)  # follow-up to #1, which is already running -> no duplicate agent
     assert b2["route"]["intent"] == "coding_task" and b2["route"]["project"] == "tanayos", b2
@@ -217,34 +217,34 @@ def test_other_routes_unchanged(fu, message, intent, project):
 
 # ------------------------------------------------------------------ conversations
 
-def test_conversations_crud_and_autotitle(fu):
+def test_conversations_one_chat_per_topic(fu):
     c = fu
-    conv = c.post("/api/conversations").json()
-    assert conv["title"] == "New chat" and conv["message_count"] == 0 and conv["id"].startswith("conv")
-    assert set(conv) == {"id", "title", "created_at", "updated_at", "message_count", "topic"}
-    assert conv["topic"] == "general"
+    conv = c.post("/api/conversations").json()  # no topic -> General's one chat
+    assert conv["id"] == "chat-general" and conv["title"] == "General" and conv["message_count"] == 0
+    assert set(conv) == {"id", "title", "created_at", "updated_at", "message_count", "topic", "canonical"}
+    assert conv["topic"] == "general" and conv["canonical"] is True
+    assert c.post("/api/conversations", json={"title": "x"}).json()["id"] == "chat-general"  # never a second one
 
     say(c, "Can you explain how a router decides intents?", conv["id"])  # names no project -> stays
     say(c, "and another thing", conv["id"])
     got = c.get(f"/api/conversations/{conv['id']}").json()
-    assert got["title"] == "Explain how a router decides intents" and got["message_count"] == 4
+    assert got["title"] == "General" and got["message_count"] == 4  # canonical chats aren't auto-titled
 
-    say(c, "/projects")  # legacy default conversation still works and is listed
+    say(c, "/projects")  # legacy "default" conversation id -> General's chat
     lst = c.get("/api/conversations").json()
-    assert lst[0]["id"] == "default" and {x["id"] for x in lst} >= {"default", conv["id"]}
-    assert lst[0]["title"] == "Projects"
-    assert lst[0]["updated_at"] >= lst[1]["updated_at"]
+    assert [x["id"] for x in lst] == ["chat-general"] and lst[0]["message_count"] == 6
 
-    r = c.patch(f"/api/conversations/{conv['id']}", json={"title": "Router notes"})
-    assert r.status_code == 200 and r.json()["title"] == "Router notes"
-    say(c, "who won the 2018 world cup", conv["id"])  # renamed -> not re-titled
-    assert c.get(f"/api/conversations/{conv['id']}").json()["title"] == "Router notes"
+    assert c.patch("/api/conversations/chat-general", json={"title": "Router notes"}).status_code == 400
+    assert c.patch("/api/conversations/chat-general", json={"topic": "tanayos"}).status_code == 400
     assert c.patch("/api/conversations/nope", json={"title": "x"}).status_code == 404
 
-    assert c.delete(f"/api/conversations/{conv['id']}").status_code == 200
-    assert c.get("/api/chat/history", params={"conversation_id": conv["id"]}).json() == []
-    assert conv["id"] not in {x["id"] for x in c.get("/api/conversations").json()}
-    assert c.delete(f"/api/conversations/{conv['id']}").status_code == 404
+    assert c.delete("/api/conversations/chat-general").status_code == 400  # canonical: clear instead
+    r = c.post("/api/conversations/chat-general/clear")
+    assert r.status_code == 200 and r.json()["cleared"] == 6 and r.json()["message_count"] == 0
+    assert r.json()["id"] == "chat-general"
+    assert c.get("/api/chat/history", params={"conversation_id": "chat-general"}).json() == []
+    assert c.post("/api/conversations/nope/clear").status_code == 404
+    assert c.delete("/api/conversations/nope").status_code == 404
 
 
 def test_title_cleaning():
@@ -261,12 +261,11 @@ def test_unprompted_messages_go_to_origin_conversation(fu):
 
     orch = fu.app.state.orch
     a = fu.post("/api/conversations").json()["id"]
-    b = fu.post("/api/conversations").json()["id"]
     started = say(fu, "for tanayos move the bottom bar to the left", a)
     assert started["agent_id"]
     topic_chat = started["conversation_id"]  # filed into the TanayOS topic chat, and the run started from there
-    assert started["moved"]["to_conversation_id"] == topic_chat != a
-    say(fu, "who won the 2018 world cup", b)  # b is now the most recently updated
+    assert started["moved"]["to_conversation_id"] == topic_chat == "chat-tanayos" != a
+    say(fu, "who won the 2018 world cup", a)  # General is now the most recently updated
 
     cfg = orch.project_config("tanayos")
     st = orch.ship.state(cfg)
@@ -274,12 +273,16 @@ def test_unprompted_messages_go_to_origin_conversation(fu):
     asyncio.run(orch.ship._chat("tanayos", "TanayOS is ready to push"))
     hist = fu.get("/api/chat/history", params={"conversation_id": topic_chat}).json()
     assert hist[-1]["content"] == "TanayOS is ready to push"
-    assert fu.get("/api/chat/history", params={"conversation_id": a}).json() == []
+    assert all(m["content"] != "TanayOS is ready to push" for m in
+               fu.get("/api/chat/history", params={"conversation_id": a}).json())
 
-    st.agent_id, st.task_id = "agent-unknown", None  # no origin -> the project's most recent topic chat
+    st.agent_id, st.task_id = "agent-unknown", None  # no origin -> the project's topic chat
     asyncio.run(orch.ship._chat("tanayos", "orphan summary"))
     hist = fu.get("/api/chat/history", params={"conversation_id": topic_chat}).json()
     assert hist[-1]["content"] == "orphan summary"
+    asyncio.run(orch.ship._chat("racing-ai", "never chatted about"))  # created on demand
+    assert fu.get("/api/chat/history", params={"conversation_id": "chat-racing-ai"}).json()[-1]["content"] == \
+        "never chatted about"
 
 
 def test_site_down_message_starts_dev_server_not_claude(tmp_path, monkeypatch):

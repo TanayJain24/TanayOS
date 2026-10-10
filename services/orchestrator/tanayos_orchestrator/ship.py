@@ -35,6 +35,7 @@ from tanayos_core.models import (
 
 from . import claude_procs
 from . import report as rpt
+from .db import canonical_chat_id
 from .devserver import DevServerManager, port_listening
 
 if TYPE_CHECKING:
@@ -724,10 +725,10 @@ class ShipService:
         st = self._projects[pid].state
         conv = conversation_id
         if not conv:
-            try:  # the conversation that started this run; else the most recently active one
-                conv = self.orch.db.origin_conversation(st.agent_id, st.task_id, topic=pid) or "default"
+            try:  # the conversation that started this run; else the project's (canonical) topic chat
+                conv = self.orch.db.origin_conversation(st.agent_id, st.task_id, topic=pid) or canonical_chat_id(pid)
             except Exception:
-                conv = "default"
+                conv = canonical_chat_id(pid)
         m = ChatMessage(conversation_id=conv, role="assistant", content=content, provider="system")
         try:
             self.orch.db.save_chat(m)

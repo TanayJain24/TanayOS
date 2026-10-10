@@ -105,7 +105,7 @@ def _kinds(c):
     return [a["kind"] for a in c.get("/api/projects/shipdemo/attention").json()]
 
 
-def _first_run(c, conv="conv-review"):
+def _first_run(c, conv="chat-general"):
     r = c.post("/api/chat", json={"message": "/start shipdemo fix the race", "conversation_id": conv})
     assert r.json()["agent_id"], r.json()
     return wait_for(lambda: (s := ship(c))["stage"] in ("ready_to_push", "failed", "checks_failed") and s)
@@ -174,7 +174,7 @@ def test_verdicts_review_match_and_send_back(ship_env, monkeypatch):
         assert saved["report"]["fixed"][0]["note"] == "still stuck at 3"
         att = c.get("/api/projects/shipdemo/attention").json()
         nw = next(a for a in att if a["kind"] == "needs_work")
-        assert nw["message"] == "2 items need work" and nw["conversation_id"] == "conv-review"
+        assert nw["message"] == "2 items need work" and nw["conversation_id"] == "chat-general"
 
         # old check endpoint sets verdict fixed/unchecked
         r = c.post("/api/projects/shipdemo/ship/report/check", json={"section": "fixed", "index": 1, "checked": True})
@@ -204,12 +204,12 @@ def test_verdicts_review_match_and_send_back(ship_env, monkeypatch):
         # reviewed report stays (still needs_work) until the new report arrives; attention cleared
         assert st["report"]["fixed"][0]["verdict"] == "needs_work" and st["review"]["needs_work"] == 2
         assert "needs_work" not in _kinds(c)
-        hist = c.get("/api/chat/history", params={"conversation_id": "conv-review"}).json()
+        hist = c.get("/api/chat/history", params={"conversation_id": "chat-general"}).json()
         sent = hist[-1]["content"]
         assert sent.startswith("Sent 3 items back to Claude on **ShipDemo**: Countdown never starts; Leaderboard empty")
         assert "check on mobile too" in sent and hist[-1]["provider"] == "system"
         orch = c.app.state.orch
-        assert orch.db.origin_conversation(res["agent_id"]) == "conv-review"
+        assert orch.db.origin_conversation(res["agent_id"]) == "chat-general"
         task = c.get(f"/api/tasks/{st['task_id']}").json()
         assert task["title"] == "Fix 3 items sent back from review"
 
@@ -226,7 +226,7 @@ def test_verdicts_review_match_and_send_back(ship_env, monkeypatch):
         assert st["report"]["summary"] == "Second pass." and st["sent_back"] is False
         assert st["review"] == {"total": 1, "fixed": 0, "needs_work": 0, "unchecked": 1}
         assert "needs_work" not in _kinds(c)
-        ready = c.get("/api/chat/history", params={"conversation_id": "conv-review"}).json()[-1]["content"]
+        ready = c.get("/api/chat/history", params={"conversation_id": "chat-general"}).json()[-1]["content"]
         assert "Second pass" in ready or "1 fixed" in ready  # the follow-up's summary lands in the same chat
     finally:
         c.__exit__(None, None, None)

@@ -21,12 +21,11 @@ from tanayos_core.models import (
     ProjectConfig,
     RouterDecision,
     Task,
-    new_id,
     now,
 )
 
 from . import fallbacks
-from .db import GENERAL_TOPIC, start_of_today_utc
+from .db import CANONICAL_PREFIX, GENERAL_TOPIC, canonical_chat_id, start_of_today_utc
 from .state import Orchestrator
 
 try:  # the router package owns the phrasing rules; keep chat working if it's unavailable
@@ -70,6 +69,29 @@ class Placement:
     moved: ChatMove | None = None
     suggest_move: ChatSuggestMove | None = None
     created: bool = False  # destination chat was created for this message
+
+
+# ---------------------------------------------------------------- one chat per topic
+
+def topic_exists(orch: Orchestrator, topic: str) -> bool:
+    return topic == GENERAL_TOPIC or orch.project_config(topic) is not None or orch.db.custom_topic(topic) is not None
+
+
+def resolve_chat(orch: Orchestrator, conversation_id: str | None, *, fallback_general: bool = False) -> str | None:
+    """The chat a client's conversation id means now (docs/CONTRACTS.md "One chat per topic"): ids merged away by
+    the migration -> their topic's canonical chat; `chat-<topic>` of an existing topic -> that chat (created on
+    demand); "default" -> chat-general (unless it still holds messages). Unknown -> None, or chat-general when
+    `fallback_general` (POST /chat never creates a stray second chat)."""
+    db = orch.db
+    cid = db.resolve_conversation(conversation_id)
+    if cid is not None and db.one("SELECT 1 FROM conversations WHERE id=?", (cid,)) is not None:
+        return cid
+    raw = cid or (conversation_id or "").strip()  # an alias whose chat isn't there (yet) -> create it on demand
+    if raw.startswith(CANONICAL_PREFIX):
+        topic = raw[len(CANONICAL_PREFIX):]
+        if topic and topic_exists(orch, topic):
+            return db.ensure_topic_chat(topic)
+    return db.ensure_topic_chat(GENERAL_TOPIC) if fallback_general else None
 
 
 # ---------------------------------------------------------------- formatting
@@ -267,6 +289,10 @@ def project_summary(orch: Orchestrator, decision: RouterDecision) -> str:
             if cfg.staging_url:
                 lines.append(f"Staging: {cfg.staging_url}")
             lines.append(f"Active agents: {len(agents)}; open tasks: " + ("; ".join(t.title for t in tasks) or "none"))
+            # The project's own skill notes (what it is, stack, layout) so the local model doesn't guess basics.
+            notes = orch.skill_context([s for s in cfg.skills if s != "git"])[:2500]
+            if notes:
+                lines.append("Project notes (authoritative; if the answer isn't here or above, say you're not sure):\n" + notes)
             return "\n".join(lines)
     return "Projects: " + "; ".join(f"{c.name} ({c.id}): {c.description}" for c in cfgs)
 
@@ -313,6 +339,13 @@ class ChatService:
         return ChatMessage(conversation_id=req.conversation_id, role="assistant", content=content, **kw)
 
     async def handle(self, req: ChatRequest) -> ChatMessage:
+        try:  # old clients may still send a conversation id the one-chat migration merged away
+            resolved = resolve_chat(self.orch, req.conversation_id, fallback_general=True)
+        except Exception as exc:
+            log.error("could not resolve conversation %r: %r", req.conversation_id, exc)
+            resolved = None
+        if resolved and resolved != req.conversation_id:
+            req = req.model_copy(update={"conversation_id": resolved})
         topic = self._topic(req.conversation_id)
         user = ChatMessage(conversation_id=req.conversation_id, role="user", content=req.message)
         place: Placement | None = None
@@ -365,7 +398,7 @@ class ChatService:
         cur = req.conversation_id
         target = decision.project
         cfg = self.orch.project_config(target) if target else None
-        if cfg is None or target == topic:
+        if cfg is None or target == topic or canonical_chat_id(target) == cur:
             return Placement(cur)
         named = None
         appears = False
@@ -380,13 +413,11 @@ class ChatService:
         if not clear:
             if by == "llm":
                 return Placement(cur, suggest_move=ChatSuggestMove(
-                    topic=target, conversation_id=db.latest_conversation_in_topic(target, exclude=cur),
-                    label=f"Move to {cfg.name}"))
+                    topic=target, conversation_id=canonical_chat_id(target), label=f"Move to {cfg.name}"))
             return Placement(cur)
-        dest = db.latest_conversation_in_topic(target, exclude=cur)
-        created = dest is None
-        if created:
-            dest = db.create_conversation(new_id("conv"), cfg.name, target, auto_created=True)["id"]
+        canon = canonical_chat_id(target)
+        created = db.get_conversation(canon) is None
+        dest = db.ensure_topic_chat(target, cfg.name)  # the target topic's one chat
         reason = f"mentions {cfg.name}" if explicit else (decision.reason or f"about {cfg.name}")
         return Placement(dest, created=created, moved=ChatMove(
             from_conversation_id=cur, to_conversation_id=dest, topic=target, reason=reason,

@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { useStore, isAgentActive } from "@/lib/store";
 import { toast } from "sonner";
-import { archiveProject, newChat, openConversation, unarchiveProject } from "@/lib/actions";
+import { archiveProject, openTopic, startNewTopic, unarchiveProject } from "@/lib/actions";
 import { launchHref } from "@/lib/launch";
 import { verifyOnStaging } from "@/lib/extension";
 import { verifyTarget, SHIP_STAGE } from "@/lib/ship";
@@ -38,7 +38,7 @@ import { useEffects, useEffectsStore, type EffectsLevel } from "@/lib/effects";
 import { play } from "@/lib/sound";
 import { ATTENTION } from "@/lib/attention";
 import { AGENT_STATUS_COLOR, PROJECT_STATUS_COLOR, humanize, relTime } from "@/lib/format";
-import { topicInfo, topicOf } from "@/lib/topics";
+import { allTopics, orderTopics, topicActivity, topicChatId } from "@/lib/topics";
 import { useNow } from "@/lib/use-now";
 import type { ChatMessage } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -99,6 +99,7 @@ function useItems(close: () => void): Item[] {
   const ships = useStore((s) => s.ships);
   const devServers = useStore((s) => s.devServers);
   const topics = useStore((s) => s.topics);
+  const topicChats = useStore((s) => s.topicChats);
   const effects = useEffectsStore();
   const mac = useIsMac();
   const focusKey = useBindings("focus")[0];
@@ -120,15 +121,14 @@ function useItems(close: () => void): Item[] {
     out.push({
       id: "a:new-chat",
       kind: "action",
-      title: "New chat",
+      title: "New topic",
       hint: keyHint(newChatKey),
-      keywords: "start conversation compose",
+      keywords: "new chat start conversation create topic folder",
       icon: <Plus className="size-4" />,
-      detail: "Start a fresh conversation. It's created when you send the first message.",
+      detail: "Create a topic — it gets its own single, long-running chat. Each project and General already have one.",
       run: () => {
         close();
-        newChat();
-        toChat();
+        startNewTopic();
       },
     });
     for (const p of projects) {
@@ -276,20 +276,22 @@ function useItems(close: () => void): Item[] {
         run: () => go(`/projects/${p.id}`),
       });
     }
-    for (const c of conversations) {
-      const t = topicInfo(topicOf(c, projects, topics), projects, topics);
+    // chats = topics: each topic is one chat
+    const st = { conversations, projects, topics, topicChats };
+    for (const t of orderTopics(allTopics(projects, topics), st)) {
+      const n = topicActivity(t.id, st).messages;
       out.push({
-        id: `c:${c.id}`,
+        id: `c:${t.id}`,
         kind: "chat",
-        title: c.title || "New chat",
-        hint: t.title,
-        keywords: t.title,
+        title: t.title,
+        hint: t.archived ? "archived" : t.kind === "project" ? "project chat" : t.kind === "general" ? "general chat" : "topic chat",
+        keywords: `${t.id} chat topic ${t.kind} ${n ? "" : "empty"}`,
         icon: <MessageSquare className="size-4" />,
         color: t.color,
-        ref: c.id,
+        ref: topicChatId(t.id, st) ?? `draft:${t.id}`,
         run: () => {
           close();
-          void openConversation(c.id);
+          void openTopic(t.id);
           toChat();
         },
       });
@@ -310,7 +312,7 @@ function useItems(close: () => void): Item[] {
       });
     }
     return out;
-  }, [projects, conversations, agents, ships, devServers, topics, effects, close, router, pathname, mac, focusKey, helpKey, newChatKey, settingsKey]);
+  }, [projects, conversations, agents, ships, devServers, topics, topicChats, effects, close, router, pathname, mac, focusKey, helpKey, newChatKey, settingsKey]);
 }
 
 function filterItems(items: Item[], query: string): Item[] {
@@ -674,6 +676,7 @@ function AgentPreview({ id }: { id: string }) {
 }
 
 const historyCache = new Map<string, ChatMessage[]>();
+const NO_MESSAGES: ChatMessage[] = [];
 
 function ChatPreview({ id, title, topic, color }: { id: string; title: string; topic?: string; color?: string }) {
   const activeId = useStore((s) => s.activeConversation);
@@ -683,10 +686,11 @@ function ChatPreview({ id, title, topic, color }: { id: string; title: string; t
   const now = useNow();
   const [fetched, setFetched] = useState<{ id: string; msgs: ChatMessage[] } | null>(null);
 
-  const local = activeId === id ? activeChat : mode === "mock" ? mockConversationMessages(id) : historyCache.get(id);
+  const draft = id.startsWith("draft:");
+  const local = draft ? NO_MESSAGES : activeId === id ? activeChat : mode === "mock" ? mockConversationMessages(id) : historyCache.get(id);
 
   useEffect(() => {
-    if (local || mode === "mock") return;
+    if (local || mode === "mock" || draft) return;
     let cancelled = false;
     const t = window.setTimeout(() => {
       api
@@ -702,7 +706,7 @@ function ChatPreview({ id, title, topic, color }: { id: string; title: string; t
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [id, local, mode]);
+  }, [id, local, mode, draft]);
 
   const msgs = (local ?? (fetched?.id === id ? fetched.msgs : null))?.filter((m) => m.role !== "system").slice(-4);
 

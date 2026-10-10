@@ -28,7 +28,23 @@ import {
 } from "./mock";
 import { notifyShipStage, notifyUsageWarning } from "./notify";
 import { applyEvent, isAgentActive, useStore } from "./store";
-import type { Agent, AgentProgress, ChatMessage, Conversation, HelloMessage, Project, ShipConfig, ShipState, ShipStep, TanayEvent } from "./types";
+import type {
+  Agent,
+  AgentProgress,
+  ChatHistoryPage,
+  ChatMessage,
+  Conversation,
+  HelloMessage,
+  Project,
+  ShipConfig,
+  ShipState,
+  ShipStep,
+  TanayEvent,
+  Topic,
+} from "./types";
+
+/** Messages per history page (keep in sync with lib/actions CHAT_PAGE; not imported to avoid a cycle). */
+const CHAT_PAGE = 50;
 
 let ws: WebSocket | null = null;
 let simTimer: ReturnType<typeof setInterval> | null = null;
@@ -134,15 +150,18 @@ async function goLive() {
 
   const val = <T,>(r: PromiseSettledResult<T>, fallback: T) => (r.status === "fulfilled" ? r.value : fallback);
   const convs = sortConversations(val(conversations, []));
+  const allTopics = val(topics, []);
+  // one chat per topic: topic → its canonical conversation (older servers don't send conversation_id)
+  const topicChats = topicChatMap(allTopics);
+  const known = (id: string) => convs.some((c) => c.id === id) || Object.values(topicChats).includes(id);
   // Older server without /conversations: everything lives in "default".
   const remembered = get().activeConversation ?? lastConversation();
-  const active =
-    conversations.status === "rejected"
-      ? "default"
-      : remembered && convs.some((c) => c.id === remembered)
-        ? remembered
-        : (convs[0]?.id ?? null);
-  const chat = active ? await api.chatHistory(active).catch(() => [] as ChatMessage[]) : [];
+  const newestTopicChat = () => {
+    const ids = new Set(Object.values(topicChats));
+    return (ids.size ? convs.find((c) => ids.has(c.id) && c.message_count) : convs[0])?.id ?? topicChats.general ?? convs[0]?.id ?? null;
+  };
+  const active = conversations.status === "rejected" ? "default" : remembered && known(remembered) ? remembered : newestTopicChat();
+  const page = active ? await api.chatPage(active, { limit: CHAT_PAGE }).catch(() => ({ messages: [] as ChatMessage[], has_more: false })) : null;
   offlineAttempts = 0;
   reconnectAttempts = 0;
   get().set({
@@ -154,12 +173,16 @@ async function goLive() {
     tasks: val(tasks, []),
     usage: val(usage, null),
     events: [...val(activity, [])].sort((a, b) => (a.ts < b.ts ? 1 : -1)),
-    chat: [...chat].sort((a, b) => (a.created_at < b.created_at ? -1 : 1)),
+    chat: page?.messages ?? [],
+    chatHasMore: page?.has_more ?? false,
+    chatLoadingOlder: false,
     conversations: convs,
     activeConversation: active,
+    topicChats,
+    draftTopic: null,
     unread: {},
-    // older server without /topics: no custom topics, every chat sits in its project / general folder
-    topics: val(topics, []).filter((t) => t.kind === "custom"),
+    // older server without /topics: no custom topics, every chat sits in its project / general topic
+    topics: allTopics.filter((t) => t.kind === "custom"),
     models: val(models, []),
     outputs: {},
     ships: {},
@@ -260,11 +283,19 @@ function lastConversation(): string | null {
 const sortConversations = (list: Conversation[]) => [...list].sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
 
 let convTimer: ReturnType<typeof setTimeout> | null = null;
-/** Re-read the custom topics (after creating / renaming / deleting one). */
+/** topic id → conversation_id from GET /topics (empty on older servers). */
+function topicChatMap(topics: Topic[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const t of topics) if (t.conversation_id) out[t.id] = t.conversation_id;
+  return out;
+}
+
+/** Re-read the custom topics (after creating / renaming / deleting one) and each topic's chat. */
 export async function refreshTopics(): Promise<void> {
   if (get().mode !== "live") return;
   try {
-    get().set({ topics: (await api.topics()).filter((t) => t.kind === "custom") });
+    const list = await api.topics();
+    get().set({ topics: list.filter((t) => t.kind === "custom"), topicChats: { ...get().topicChats, ...topicChatMap(list) } });
   } catch {
     /* older server */
   }
@@ -418,12 +449,17 @@ function mockChatState(now: number) {
   const { conversations, messages, agentConversations, topics } = mockConversations(now, mockChat(now));
   for (const [id, list] of Object.entries(messages)) mockChats.set(id, list);
   for (const [agent, conv] of Object.entries(agentConversations)) agentConversation.set(agent, conv);
+  const sorted = sortConversations(conversations);
   const remembered = lastConversation();
-  const active = remembered && conversations.some((c) => c.id === remembered) ? remembered : (conversations[0]?.id ?? null);
+  const active = remembered && conversations.some((c) => c.id === remembered) ? remembered : (sorted[0]?.id ?? null);
+  const page = active ? mockHistoryPage(active, null, CHAT_PAGE) : null;
   return {
-    conversations: sortConversations(conversations),
+    conversations: sorted,
     activeConversation: active,
-    chat: active ? (mockChats.get(active) ?? []) : [],
+    chat: page?.messages ?? [],
+    chatHasMore: page?.has_more ?? false,
+    chatLoadingOlder: false,
+    topicChats: Object.fromEntries(conversations.map((c) => [c.topic ?? "general", c.id])),
     unread: {},
     topics,
     moveChips: {},
@@ -434,13 +470,40 @@ function mockChatState(now: number) {
 export const mockConversationMessages = (id: string) => [...(mockChats.get(id) ?? [])];
 /** Conversation a mock agent was started from (where its questions live). */
 export const mockAgentConversation = (agentId: string | null | undefined) => (agentId ? (agentConversation.get(agentId) ?? null) : null);
-export const mockStashConversation = (id: string, chat: ChatMessage[]) => void mockChats.set(id, [...chat]);
+/**
+ * Save the open chat's messages back. The store only holds the loaded pages, so stored messages older than the
+ * first loaded one are kept — unless `replace` (Clear chat, or a full list).
+ */
+export function mockStashConversation(id: string, chat: ChatMessage[], replace = false) {
+  if (replace || !chat.length) {
+    if (replace) mockChats.set(id, [...chat]);
+    return;
+  }
+  const have = new Set(chat.map((m) => m.id));
+  const first = chat[0].created_at;
+  const older = (mockChats.get(id) ?? []).filter((m) => !have.has(m.id) && m.created_at < first);
+  mockChats.set(id, [...older, ...chat]);
+}
+
+/** Mock GET /chat/history?limit&before: the page before `before` (a message id), newest page by default. */
+export function mockHistoryPage(id: string, before: string | null, limit: number): ChatHistoryPage {
+  const list = [...(mockChats.get(id) ?? [])].sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+  let end = list.length;
+  if (before) {
+    const i = list.findIndex((m) => m.id === before);
+    end = i === -1 ? list.filter((m) => m.created_at < before).length : i;
+  }
+  const start = Math.max(0, end - limit);
+  return { messages: list.slice(start, end), has_more: start > 0 };
+}
 export const mockDropConversation = (id: string) => void mockChats.delete(id);
 
 /** Mock POST /chat/move: move these messages (wherever they are) into `to`. Stashes the open chat first. */
 export function mockMoveMessages(ids: string[], to: string): number {
   const active = get().activeConversation;
-  if (active) mockChats.set(active, [...get().chat]);
+  const firstLoaded = get().chat.find((m) => !m.id.startsWith("local_"))?.created_at ?? "";
+  const hadMore = get().chatHasMore;
+  if (active) mockStashConversation(active, get().chat);
   const moved: ChatMessage[] = [];
   for (const [conv, list] of mockChats) {
     const keep = list.filter((m) => !ids.includes(m.id));
@@ -453,7 +516,8 @@ export function mockMoveMessages(ids: string[], to: string): number {
   mockChats.set(to, dest.sort((a, b) => (a.created_at < b.created_at ? -1 : 1)));
   // the open chat reflects the move; keep the sidebar counts honest
   get().set({
-    ...(active ? { chat: [...(mockChats.get(active) ?? [])] } : {}),
+    // keep the loaded window (the newest pages), not the whole history
+    ...(active ? { chat: (mockChats.get(active) ?? []).filter((m) => !hadMore || m.created_at >= firstLoaded) } : {}),
     conversations: get().conversations.map((c) =>
       mockChats.has(c.id) ? { ...c, message_count: mockChats.get(c.id)!.length } : c,
     ),

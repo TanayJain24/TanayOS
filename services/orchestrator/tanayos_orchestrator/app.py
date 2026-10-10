@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -26,7 +26,6 @@ from tanayos_core.models import (
     Task,
     Topic,
     UsageRecord,
-    new_id,
 )
 
 from . import fallbacks
@@ -39,8 +38,8 @@ from .app_helpers import (
     review_origins_list,
     usage_summary,
 )
-from .chat import ChatService
-from .db import CUSTOM_TOPIC_PREFIX, GENERAL_TOPIC
+from .chat import ChatService, resolve_chat, topic_exists
+from .db import CUSTOM_TOPIC_PREFIX, GENERAL_TOPIC, canonical_chat_id
 from .settings import load_settings
 from .ship import ShipError, ship_enabled
 from .state import Orchestrator
@@ -583,9 +582,26 @@ async def chat(req: ChatRequest, request: Request):
     return await request.app.state.chat.handle(req)
 
 
-@app.get("/api/chat/history", response_model=list[ChatMessage])
-async def chat_history(request: Request, conversation_id: str = "default", limit: int = Query(100, ge=1, le=1000)):
-    return O(request).db.chat_history(conversation_id, limit)
+@app.get("/api/chat/history")
+async def chat_history(request: Request, response: Response, conversation_id: str = "default",
+                       limit: int | None = Query(None, ge=1, le=1000), before: str | None = None,
+                       paged: bool = False):
+    """Messages of a chat, oldest first. Without `before`/`paged`: a plain `ChatMessage[]` (newest `limit`, default
+    100; headers `X-Has-More`, `X-Conversation-Id`). With `before=<message id | ISO ts>` or `paged=1`:
+    `{conversation_id, messages, has_more}` — the page (default 50) before that point / the newest page.
+    Old (merged) conversation ids resolve to their topic's canonical chat."""
+    orch = O(request)
+    cid = resolve_chat(orch, conversation_id) or conversation_id
+    page_mode = paged or before is not None
+    try:
+        msgs, has_more = orch.db.chat_page(cid, limit or (50 if page_mode else 100), before or None)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if page_mode:
+        return {"conversation_id": cid, "messages": [m.model_dump(mode="json") for m in msgs], "has_more": has_more}
+    response.headers["X-Has-More"] = "1" if has_more else "0"
+    response.headers["X-Conversation-Id"] = cid
+    return [m.model_dump(mode="json") for m in msgs]
 
 
 class ChatMoveBody(BaseModel):
@@ -596,45 +612,49 @@ class ChatMoveBody(BaseModel):
 @app.post("/api/chat/move")
 async def chat_move(body: ChatMoveBody, request: Request) -> dict[str, Any]:
     """Re-file messages into another chat (Undo of an auto-move = move them back; "Keep here" needs no call).
-    An auto-created chat left empty by the move is removed (listed in `removed_conversation_ids`)."""
-    db = O(request).db
+    An auto-created (legacy) chat left empty by the move is removed (listed in `removed_conversation_ids`);
+    canonical topic chats never are. Old ids resolve to their canonical chat."""
+    orch = O(request)
     if not body.message_ids:
         raise HTTPException(422, "message_ids must not be empty")
-    if db.get_conversation(body.to_conversation_id) is None:
+    dest = resolve_chat(orch, body.to_conversation_id)
+    if dest is None or orch.db.get_conversation(dest) is None:
         raise HTTPException(404, f"conversation {body.to_conversation_id!r} not found")
-    moved, removed = db.move_messages(body.message_ids, body.to_conversation_id)
-    return {"moved": moved, "removed_conversation_ids": removed}
+    moved, removed = orch.db.move_messages(body.message_ids, dest)
+    return {"moved": moved, "removed_conversation_ids": removed, "to_conversation_id": dest}
 
 
 # ------------------------------------------------------------------ topics
 
-def _topic_exists(orch: Orchestrator, topic: str) -> bool:
-    return topic == GENERAL_TOPIC or orch.project_config(topic) is not None or orch.db.custom_topic(topic) is not None
-
-
 def _check_topic(orch: Orchestrator, topic: str | None) -> str:
     t = (topic or "").strip() or GENERAL_TOPIC
-    if not _topic_exists(orch, t):
+    if not topic_exists(orch, t):
         raise HTTPException(422, f"unknown topic {t!r}")
     return t
 
 
 def _topics(orch: Orchestrator) -> list[Topic]:
-    stats = orch.db.topic_stats()
+    db = orch.db
+    out_ids: list[tuple[str, str, str, str | None, Any]] = [(GENERAL_TOPIC, "General", "general", None, None)]
+    for cfg in orch.project_configs():
+        row = db.project_row(cfg.id)
+        out_ids.append((cfg.id, cfg.name, "project", cfg.color, row["created_at"] if row else None))
+    for r in db.custom_topics():
+        out_ids.append((r["id"], r["title"], "custom", r["color"], r["created_at"]))
+    for tid, title, *_ in out_ids:  # every topic has its one chat
+        db.ensure_topic_chat(tid, title)
+    stats = db.topic_stats()
 
     def mk(tid: str, title: str, kind: str, color: str | None = None, created_at: Any = None) -> Topic:
-        n, upd = stats.pop(tid, (0, None))
+        st = stats.pop(tid, None) or {}
         return Topic(id=tid, title=title, kind=kind, color=color, created_at=created_at,  # type: ignore[arg-type]
-                     conversation_count=n, updated_at=upd)
+                     conversation_id=canonical_chat_id(tid), conversation_count=st.get("conversation_count", 0),
+                     message_count=st.get("message_count", 0), updated_at=st.get("updated_at"),
+                     last_message_at=st.get("last_message_at"))
 
-    out = [mk(GENERAL_TOPIC, "General", "general")]
-    for cfg in orch.project_configs():
-        row = orch.db.project_row(cfg.id)
-        out.append(mk(cfg.id, cfg.name, "project", cfg.color, row["created_at"] if row else None))
-    for r in orch.db.custom_topics():
-        out.append(mk(r["id"], r["title"], "custom", r["color"], r["created_at"]))
+    out = [mk(*t) for t in out_ids]
     for tid in list(stats):  # chats filed under a project that no longer exists: keep them visible
-        out.append(mk(tid, tid, "project"))
+        out.append(mk(tid, db.topic_title(tid), "project"))
     return out
 
 
@@ -650,28 +670,31 @@ class TopicBody(BaseModel):
 def _custom_or_error(orch: Orchestrator, topic_id: str) -> None:
     if orch.db.custom_topic(topic_id) is not None:
         return
-    if _topic_exists(orch, topic_id):
+    if topic_exists(orch, topic_id):
         raise HTTPException(400, f"{topic_id!r} is a built-in topic; only custom topics can be changed")
     raise HTTPException(404, f"topic {topic_id!r} not found")
 
 
 @app.get("/api/topics", response_model=list[Topic])
 async def topics_list(request: Request):
-    """General, every project, then custom topics; each with conversation_count and updated_at."""
+    """General, every project, then custom topics; each with its one chat (`conversation_id` = chat-<id>),
+    message_count, updated_at and last_message_at (newest message, for unread dots)."""
     return _topics(O(request))
 
 
 @app.post("/api/topics", response_model=Topic)
 async def topics_create(body: TopicBody, request: Request):
+    """Create a custom topic and its single chat."""
     orch = O(request)
     title = body.title.strip()[:80]
     if not title:
         raise HTTPException(422, "title must not be empty")
     base = CUSTOM_TOPIC_PREFIX + _slug(title)
     tid, i = base, 2
-    while _topic_exists(orch, tid):
+    while topic_exists(orch, tid) or orch.db.get_conversation(canonical_chat_id(tid)) is not None:
         tid, i = f"{base}-{i}", i + 1
     orch.db.create_topic(tid, title, body.color)
+    orch.db.ensure_topic_chat(tid, title)
     return next(t for t in _topics(orch) if t.id == tid)
 
 
@@ -682,16 +705,18 @@ async def topics_patch(topic_id: str, body: TopicBody, request: Request):
     title = body.title.strip()[:80]
     if not title:
         raise HTTPException(422, "title must not be empty")
-    orch.db.rename_topic(topic_id, title)
+    orch.db.rename_topic(topic_id, title)  # the topic's chat is renamed with it
     return next(t for t in _topics(orch) if t.id == topic_id)
 
 
 @app.delete("/api/topics/{topic_id}")
 async def topics_delete(topic_id: str, request: Request) -> dict[str, Any]:
+    """Delete a custom topic AND its chat + messages (the UI confirms first)."""
     orch = O(request)
     _custom_or_error(orch, topic_id)
     n = orch.db.delete_topic(topic_id)
-    return {"deleted": topic_id, "moved_to_general": n}
+    return {"deleted": topic_id, "deleted_conversation_id": canonical_chat_id(topic_id),
+            "deleted_messages": n["messages"], "moved_to_general": 0}
 
 
 # ------------------------------------------------------------------ conversations
@@ -706,31 +731,38 @@ class ConversationPatchBody(BaseModel):
     topic: str | None = None
 
 
-@app.get("/api/conversations")
-async def conversations_list(request: Request, limit: int = Query(200, ge=1, le=1000),
-                             topic: str | None = None) -> list[dict[str, Any]]:
-    """[{id, title, created_at, updated_at, message_count, topic}], most recently updated first."""
-    return O(request).db.list_conversations(limit, topic=topic or None)
-
-
-@app.post("/api/conversations")
-async def conversations_create(request: Request, body: ConversationCreateBody | None = None) -> dict[str, Any]:
-    orch = O(request)
-    title = ((body.title if body else None) or "").strip() or "New chat"
-    topic = _check_topic(orch, body.topic if body else None)
-    return orch.db.create_conversation(new_id("conv"), title[:120], topic)
-
-
-@app.get("/api/conversations/{conversation_id}")
-async def conversations_get(conversation_id: str, request: Request) -> dict[str, Any]:
-    conv = O(request).db.get_conversation(conversation_id)
+def _conversation_or_404(orch: Orchestrator, conversation_id: str) -> dict[str, Any]:
+    cid = resolve_chat(orch, conversation_id)
+    conv = orch.db.get_conversation(cid) if cid else None
     if conv is None:
         raise HTTPException(404, f"conversation {conversation_id!r} not found")
     return conv
 
 
+@app.get("/api/conversations")
+async def conversations_list(request: Request, limit: int = Query(200, ge=1, le=1000),
+                             topic: str | None = None) -> list[dict[str, Any]]:
+    """[{id, title, created_at, updated_at, message_count, topic, canonical}], most recently updated first."""
+    return O(request).db.list_conversations(limit, topic=topic or None)
+
+
+@app.post("/api/conversations")
+async def conversations_create(request: Request, body: ConversationCreateBody | None = None) -> dict[str, Any]:
+    """One chat per topic: returns the topic's canonical chat (default general); never creates a second one."""
+    orch = O(request)
+    topic = _check_topic(orch, body.topic if body else None)
+    return orch.db.get_conversation(orch.db.ensure_topic_chat(topic))  # type: ignore[return-value]
+
+
+@app.get("/api/conversations/{conversation_id}")
+async def conversations_get(conversation_id: str, request: Request) -> dict[str, Any]:
+    return _conversation_or_404(O(request), conversation_id)
+
+
 @app.patch("/api/conversations/{conversation_id}")
 async def conversations_patch(conversation_id: str, body: ConversationPatchBody, request: Request) -> dict[str, Any]:
+    """Canonical chats: `title` renames a custom topic (and its chat); project/general titles are fixed (400);
+    `topic` can't change (400; move messages with /chat/move). Legacy non-canonical chats: as before."""
     orch = O(request)
     if body.title is None and body.topic is None:
         raise HTTPException(422, "nothing to change (title or topic)")
@@ -738,23 +770,43 @@ async def conversations_patch(conversation_id: str, body: ConversationPatchBody,
     if title is not None and not title:
         raise HTTPException(422, "title must not be empty")
     topic = _check_topic(orch, body.topic) if body.topic is not None else None
-    if orch.db.get_conversation(conversation_id) is None:
-        raise HTTPException(404, f"conversation {conversation_id!r} not found")
-    conv = None
+    conv = _conversation_or_404(orch, conversation_id)
+    cid = conv["id"]
+    if conv["canonical"]:
+        if topic is not None and topic != conv["topic"]:
+            raise HTTPException(400, "a topic has exactly one chat; move messages with POST /api/chat/move")
+        if title is not None and title != conv["title"]:
+            if orch.db.custom_topic(conv["topic"]) is None:
+                raise HTTPException(400, "project and General chats are named after their topic")
+            orch.db.rename_topic(conv["topic"], title[:80])
+        return orch.db.get_conversation(cid)  # type: ignore[return-value]
     if title is not None:
-        conv = orch.db.rename_conversation(conversation_id, title[:120])
+        conv = orch.db.rename_conversation(cid, title[:120])
     if topic is not None:
-        conv = orch.db.set_conversation_topic(conversation_id, topic)
+        conv = orch.db.set_conversation_topic(cid, topic)
     if conv is None:
         raise HTTPException(404, f"conversation {conversation_id!r} not found")
     return conv
 
 
+@app.post("/api/conversations/{conversation_id}/clear")
+async def conversations_clear(conversation_id: str, request: Request) -> dict[str, Any]:
+    """Delete a chat's messages, keep the chat -> the (now empty) Conversation + `cleared: n`."""
+    orch = O(request)
+    conv = _conversation_or_404(orch, conversation_id)
+    n = orch.db.clear_conversation(conv["id"])
+    return {**orch.db.get_conversation(conv["id"]), "cleared": n}  # type: ignore[dict-item]
+
+
 @app.delete("/api/conversations/{conversation_id}")
 async def conversations_delete(conversation_id: str, request: Request) -> dict[str, Any]:
-    if not O(request).db.delete_conversation(conversation_id):
-        raise HTTPException(404, f"conversation {conversation_id!r} not found")
-    return {"deleted": conversation_id}
+    """Canonical topic chats can't be deleted (400; use POST /conversations/{id}/clear). Legacy chats: deleted."""
+    orch = O(request)
+    conv = _conversation_or_404(orch, conversation_id)
+    if conv["canonical"]:
+        raise HTTPException(400, "a topic's chat can't be deleted; clear it with POST /api/conversations/{id}/clear")
+    orch.db.delete_conversation(conv["id"])
+    return {"deleted": conv["id"]}
 
 
 # ------------------------------------------------------------------ models & usage

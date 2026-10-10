@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { Archive, Check } from "lucide-react";
 import { useStore } from "@/lib/store";
-import { allTopics, topicInfo, topicOf, type TopicInfo } from "@/lib/topics";
+import { allTopics, topicInfo, topicOfChat, type TopicInfo } from "@/lib/topics";
 import { cn } from "@/lib/utils";
 
 export function TopicDot({ color, className }: { color: string; className?: string }) {
@@ -16,22 +16,15 @@ export function useTopics(): TopicInfo[] {
   return useMemo(() => allTopics(projects, topics), [projects, topics]);
 }
 
-/** Topic of the open chat, or of the "New chat" about to be created. */
+/** Topic of the open chat (each topic has exactly one). */
 export function useCurrentTopic(): TopicInfo {
   const projects = useStore((s) => s.projects);
   const topics = useStore((s) => s.topics);
-  const id = useStore((s) => {
-    if (!s.activeConversation) return s.draftTopic;
-    return topicOf(
-      s.conversations.find((c) => c.id === s.activeConversation),
-      s.projects,
-      s.topics,
-    );
-  });
+  const id = useStore((s) => (s.activeConversation ? topicOfChat(s.activeConversation, s) : s.draftTopic));
   return useMemo(() => topicInfo(id, projects, topics), [id, projects, topics]);
 }
 
-/** A list of every topic (projects, General, custom) to move a chat into. */
+/** A list of every topic (projects, General, custom) — pick one to open its chat. */
 export function TopicPicker({ current, onPick, className }: { current: string; onPick: (id: string) => void; className?: string }) {
   const all = useTopics();
   const live = all.filter((t) => !t.archived);
