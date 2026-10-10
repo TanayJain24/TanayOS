@@ -30,11 +30,8 @@ export function MemoryRow({
   const review = item.origin === "auto" && !item.reviewed;
 
   useEffect(() => {
-    if (editing) {
-      setDraft(item.text);
-      requestAnimationFrame(() => ref.current?.focus());
-    }
-  }, [editing, item.text]);
+    if (editing) requestAnimationFrame(() => ref.current?.focus());
+  }, [editing]);
 
   const commit = async () => {
     const t = draft.trim();
@@ -94,7 +91,10 @@ export function MemoryRow({
         ) : (
           <button
             type="button"
-            onClick={() => setEditing(true)}
+            onClick={() => {
+              setDraft(item.text); // start from the latest text each time editing opens
+              setEditing(true);
+            }}
             aria-label={`${item.text} (click to edit)`}
             title="Click to edit"
             className="block w-full cursor-text text-left text-[13px] leading-snug break-words text-white/80 hover:text-white"

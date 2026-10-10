@@ -50,7 +50,11 @@ def ship_attention(st: ShipState, project_name: str) -> list[ProjectAttention]:
                                     message=f"Checks failed: {', '.join(failed)}" if failed else "Checks failed"))
     elif st.stage == "failed":
         step = next((s for s in reversed(st.steps) if s.status == "failed"), None)
-        detail = " ".join((step.detail if step else "").split())[-160:]
+        # first line is the plain-English reason (raw tool output follows); cut at a word boundary
+        first = (step.detail if step else "").strip().split("\n", 1)[0]
+        detail = " ".join(first.split())
+        if len(detail) > 160:
+            detail = detail[:160].rsplit(" ", 1)[0] + "…"
         out.append(ProjectAttention(kind="agent_failed", created_at=at,
                                     message=f"{step.name} failed: {detail}" if step and detail else "The last run failed"))
     elif st.stage == "ready_to_push":

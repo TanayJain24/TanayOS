@@ -32,8 +32,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("tanayos.notifications")
 
-KINDS = list(PRIORITY)  # needs_answer, needs_work, needs_confirmation, checks_failed, agent_failed, ready_to_push, task_done
-NEVER_NOTIFY = {"needs_work"}  # user-generated
+# deploy_failed is notified by the deploys integration itself (with author/sha), so not here
+KINDS = [k for k in PRIORITY if k != "deploy_failed"]  # needs_answer, needs_work, needs_confirmation, checks_failed, agent_failed, ready_to_push, task_done
+NEVER_NOTIFY = {"needs_work", "deploy_failed"}  # user-generated / notified by the deploys integration
 BUSY_STAGES = {"queued", "agent_running", "checking", "starting_server", "pushing", "promoting"}
 MAX_REMEMBERED = 2000
 DEFAULT_WEB_URL = "http://127.0.0.1:4100"
