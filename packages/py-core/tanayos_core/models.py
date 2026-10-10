@@ -223,6 +223,7 @@ AttentionKind = Literal[
     "needs_work",          # the user marked report items needs_work and hasn't sent them back yet
     "needs_confirmation",  # latest assistant chat message for the project has an unclicked suggested_command
     "agent_failed",        # ship stage failed
+    "deploy_failed",       # latest production deploy failed (deploys integration)
 ]
 
 
@@ -459,7 +460,8 @@ EventType = Literal[
     "project.created", "project.updated",
     "task.created", "task.started", "task.updated", "task.completed", "task.failed",
     "agent.started", "agent.status", "agent.output", "agent.progress", "agent.completed", "agent.failed",
-    "model.request", "model.response",
+    "model.request", "model.response", "model.fallback",
+    "integration.updated",
     "chat.message",
     "usage.claude", "usage.warning",
     "git.commit", "git.branch.created",

@@ -35,6 +35,7 @@ bridge script is replaced.
 | `storage` | Remembers which tab was opened for which project (session storage), plus a one-time hint flag. |
 | host `127.0.0.1:4200`, `localhost:4200` | Talks to the local TanayOS API and WebSocket. Nothing else is contacted. |
 | content script on `127.0.0.1:4100`, `localhost:4100` only | The TanayOS web UI bridge for "Verify on staging". It never runs on project sites. |
+| content script on `https://www.gradescope.com/*` only | Gradescope deadline sync (see below). Reads your assignment list on Gradescope pages you open yourself. It never runs on any other site. |
 
 There is no remote code, no analytics and no CDN. The CSP limits `connect-src` to the local TanayOS API.
 
@@ -73,6 +74,27 @@ still opened and pinned to the project, its badge shows `•`, and the web UI re
 The panel is window-level (`side_panel.default_path`) instead of per-tab `setOptions({tabId})`. A tab-specific panel
 closes when you switch tabs; the global panel stays open and re-matches each tab.
 
+## Gradescope deadline sync
+
+TanayOS has no Gradescope password and never logs in for you. Instead, `content/gradescope.js` runs on Gradescope
+pages that **you** open while logged in:
+
+- **Course page** (`/courses/<id>`): reads the student assignments table: name, due date (not the late due date),
+  submission status ("Submitted", "No Submission", or a score) and the assignment link.
+- **Dashboard** (`/` or `/account`): reads the course list (short name like "CS 37300", title, term). For the
+  current term's courses it then loads each course page with your existing session and reads the same table. These
+  are same-origin GETs, one at a time, at most 12 courses, and at most once every 20 minutes. So opening Gradescope
+  once syncs every class.
+
+The script sends that list to the service worker. The service worker accepts it only from a Gradescope tab and POSTs
+it to `http://127.0.0.1:4200/api/integrations/school/gradescope/sync`. That's the local TanayOS and nothing else.
+Grades details, submissions, files and other pages are never read. The toolbar badge on Gradescope tabs shows how
+long ago the last sync was (`now`, `5m`, `3h`, …, green), or `!` (red) if TanayOS wasn't reachable. Hover it for the
+exact time and the assignment count.
+
+The manifest change is just one extra `content_scripts` entry. `permissions` and `host_permissions` are unchanged.
+**After updating, click reload on the extension card** in `chrome://extensions`, then reload any open Gradescope tab.
+
 ## Dev / visual check without Chrome APIs
 
 ```bash
@@ -83,3 +105,6 @@ cd extension && python3 -m http.server 8765 --bind 127.0.0.1
 ```
 
 Mock mode uses in-file sample data (`lib/mock.js`) and contacts no server.
+
+Gradescope parser: with the same server running, open `http://127.0.0.1:8765/dev/gradescope-fixture.html`. It fakes a
+course page, stubs the Chrome APIs and prints the payload the content script would send.

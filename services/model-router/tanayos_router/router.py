@@ -11,7 +11,15 @@ from typing import Any, get_args
 from tanayos_core.models import Intent, ProjectConfig, RouterDecision, UsageRecord
 
 from .ollama import OllamaError, OllamaProvider
-from .rules import CONFIDENT, apply_rules, enforce_change_requests, make_decision, mentioned_project
+from .rules import (
+    CONFIDENT,
+    ClassRef,
+    apply_rules,
+    enforce_change_requests,
+    make_decision,
+    mentioned_project,
+    route_class,
+)
 from .settings import Settings, coerce_settings
 
 UsageSink = Callable[[UsageRecord], Awaitable[None]]
@@ -86,10 +94,19 @@ class HybridRouter:
     async def route(
         self, message: str, projects: list[ProjectConfig], *, has_image: bool = False,
         history: History | None = None, current_project: str | ProjectConfig | None = None,
+        classes: Sequence[ClassRef] | None = None, current_class: str | ClassRef | None = None,
     ) -> RouterDecision:
         """`history`: earlier turns of this conversation, oldest first (only used by the LLM step).
         `current_project`: the project of the chat the message was typed in. Messages that don't clearly name another
-        project stay on it (follow-ups like "and make the buttons bigger too")."""
+        project stay on it (follow-ups like "and make the buttons bigger too").
+        `classes` / `current_class`: the user's courses and the class chat the message was typed in. Messages naming a
+        course ("cs373", "data mining") or typed in a class chat (naming no project) are class decisions
+        (deterministic; `tools` carries "class:<id>"): homework questions -> general_question (Gemini, with the
+        class directions), work in the class folder -> coding_task."""
+        if classes:
+            cls = route_class(message, projects, list(classes), current_class=current_class, has_image=has_image)
+            if cls is not None:
+                return cls
         current = self._resolve(current_project, projects)
         rules = apply_rules(message, projects, has_image=has_image, current_project=current)
         if rules.confidence >= CONFIDENT:

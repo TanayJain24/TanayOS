@@ -24,7 +24,8 @@ export type AttentionKind =
   | "needs_answer"
   | "needs_work"
   | "needs_confirmation"
-  | "agent_failed";
+  | "agent_failed"
+  | "deploy_failed";
 
 export interface ProjectAttention {
   kind: AttentionKind;
@@ -430,7 +431,7 @@ export type EventType =
   | "project.created" | "project.updated"
   | "task.created" | "task.started" | "task.updated" | "task.completed" | "task.failed"
   | "agent.started" | "agent.status" | "agent.output" | "agent.progress" | "agent.completed" | "agent.failed"
-  | "model.request" | "model.response"
+  | "model.request" | "model.response" | "model.fallback" | "integration.updated"
   | "chat.message"
   | "usage.claude" | "usage.warning"
   | "git.commit" | "git.branch.created"

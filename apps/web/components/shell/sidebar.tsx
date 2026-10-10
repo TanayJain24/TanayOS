@@ -2,7 +2,8 @@
 
 // Left sidebar: the nav (same pill look the bottom bar had), "+ New topic" and a flat list of topics — each
 // row IS that topic's single chat (one per project, General, and the user's own topics; archived projects in
-// a collapsed group). Collapsible to icons on desktop; a slide-over on narrow screens.
+// a collapsed group). Classes are subtopics in an expandable "Classes" group (graduation cap; each class a
+// monogram + its single chat; "+ Add class"). Collapsible to icons on desktop; a slide-over on narrow screens.
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -26,6 +27,7 @@ import {
   PanelLeftOpen,
   Pencil,
   Settings,
+  SlidersHorizontal,
   Trash2,
   X,
   CalendarDays,
@@ -37,7 +39,7 @@ import {
 import { clearTopicChat, createTopic, deleteTopic, openTopic, renameTopic, startNewTopic } from "@/lib/actions";
 import { notifyError } from "@/lib/notify";
 import { useStore } from "@/lib/store";
-import { orderTopics, topicActivity, type TopicInfo } from "@/lib/topics";
+import { CLASSES_GROUP, orderTopics, topicActivity, type TopicInfo } from "@/lib/topics";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -47,6 +49,10 @@ import { FolderCover } from "@/components/chat/folder-cover";
 import { useFolderPulse } from "@/components/chat/route-flight";
 import { Logo } from "./logo";
 import { useRailItems } from "./project-rail";
+import { AddClassButton, AddClassForm } from "@/components/integrations/classes/add-class-form";
+import { ClassMonogram, ClassesGroupIcon } from "@/components/integrations/classes/class-icons";
+import { ClassesLayer } from "@/components/integrations/classes/class-settings-launcher";
+import { monogramOf, openClassSettings, useClassesStore } from "@/components/integrations/classes/use-classes";
 
 const ITEMS = [
   { href: "/", label: "Home", icon: House },
@@ -102,6 +108,7 @@ export function Sidebar() {
 
   return (
     <>
+      <ClassesLayer />
       <aside
         data-sidebar-root
         className={cn(
@@ -304,8 +311,11 @@ function TopicList() {
   const rows = useRows();
   const creating = useStore((s) => s.creatingTopic);
   const set = useStore((s) => s.set);
-  const live = rows.filter((r) => !r.topic.archived);
+  const live = rows.filter((r) => !r.topic.archived && r.topic.kind !== "class");
+  const classRows = rows.filter((r) => r.topic.kind === "class");
   const archived = rows.filter((r) => r.topic.archived);
+  // the Classes group sits right after General (projects first, then General, Classes, your own topics)
+  const at = live.findIndex((r) => r.topic.kind === "general") + 1 || live.length;
 
   return (
     <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">
@@ -314,7 +324,11 @@ function TopicList() {
       </div>
       {creating && <NewTopicInput onDone={() => set({ creatingTopic: false })} />}
       <div className="space-y-0.5 pb-3">
-        {live.map((r) => (
+        {live.slice(0, at).map((r) => (
+          <TopicRow key={r.topic.id} row={r} />
+        ))}
+        <ClassesGroup rows={classRows} />
+        {live.slice(at).map((r) => (
           <TopicRow key={r.topic.id} row={r} />
         ))}
         {archived.length > 0 && <ArchivedGroup rows={archived} />}
@@ -359,6 +373,61 @@ function ArchivedGroup({ rows }: { rows: Row[] }) {
             {rows.map((r) => (
               <TopicRow key={r.topic.id} row={r} />
             ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** "Classes": an expandable group (open by default, remembered) of class subtopics — each opens its one chat. */
+function ClassesGroup({ rows }: { rows: Row[] }) {
+  const holdsActive = useStore((s) => rows.some((r) => !!s.activeConversation && r.ids.includes(s.activeConversation)));
+  const open = useStore((s) => s.folderOpen[CLASSES_GROUP] ?? true);
+  const classes = useClassesStore((s) => s.classes);
+  const [adding, setAdding] = useState(false);
+  const unread = rows.some((r) => r.unread);
+  const attention = rows.some((r) => r.attention);
+  return (
+    <div data-topic-group={CLASSES_GROUP}>
+      <button
+        type="button"
+        onClick={() => setGroupOpen(CLASSES_GROUP, !open)}
+        aria-expanded={open}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-lg py-1.5 pr-2 pl-2 text-left text-[12.5px] text-white/65 transition-colors hover:bg-white/[0.04] hover:text-white/90",
+          holdsActive && !open && "bg-white/[0.07] text-white",
+        )}
+      >
+        <ClassesGroupIcon active={holdsActive} />
+        <span className="min-w-0 flex-1 truncate">Classes</span>
+        {!open && attention && <span className="size-1.5 shrink-0 rounded-full bg-[#facc15] shadow-[0_0_6px_#facc15]" aria-label="needs you" />}
+        {!open && unread && <span className="size-1.5 shrink-0 rounded-full bg-[#7c9cff] shadow-[0_0_6px_#7c9cff]" aria-label="unread" />}
+        <span className="shrink-0 font-mono text-[10px] text-white/20 tabular-nums">{rows.length || ""}</span>
+        <motion.span className="flex shrink-0" initial={false} animate={{ rotate: open ? 90 : 0 }} transition={{ type: "spring", stiffness: 600, damping: 30 }}>
+          <ChevronRight className="size-3 text-white/25" />
+        </motion.span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="relative ml-[17px] space-y-0.5 overflow-hidden border-l border-white/[0.07] pl-1.5"
+          >
+            {rows.map((r) => (
+              <TopicRow
+                key={r.topic.id}
+                row={r}
+                icon={(active) => <ClassMonogram text={monogramOf(r.topic.id, classes)} active={active} />}
+                extraMenu={(close) => (
+                  <MenuItem icon={SlidersHorizontal} label="Class settings" onClick={() => (close(), openClassSettings(r.topic.id))} />
+                )}
+              />
+            ))}
+            {adding ? <AddClassForm onDone={() => setAdding(false)} /> : <AddClassButton onClick={() => setAdding(true)} />}
           </motion.div>
         )}
       </AnimatePresence>
@@ -420,8 +489,17 @@ function shortTime(iso: string, now: number): string {
   return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** One topic = one chat: click opens it. ⋯ → Clear chat; custom topics also Rename / Delete. */
-function TopicRow({ row: r }: { row: Row }) {
+/** One topic = one chat: click opens it. ⋯ → Clear chat; custom topics also Rename / Delete. `icon` / `extraMenu`
+ *  customize subtopic rows (classes: monogram + "Class settings"). */
+function TopicRow({
+  row: r,
+  icon,
+  extraMenu,
+}: {
+  row: Row;
+  icon?: (active: boolean) => React.ReactNode;
+  extraMenu?: (close: () => void) => React.ReactNode;
+}) {
   const router = useRouter();
   const now = useNow();
   const [mode, setMode] = useState<"view" | "rename" | "delete" | "clear">("view");
@@ -510,7 +588,7 @@ function TopicRow({ row: r }: { row: Row }) {
           animate={{ scale: 1 }}
           transition={{ type: "spring", stiffness: 500, damping: 14 }}
         >
-          <FolderCover topic={r.topic} active={isActive} />
+          {icon ? icon(isActive) : <FolderCover topic={r.topic} active={isActive} />}
         </motion.span>
         <span className={cn("min-w-0 flex-1 truncate", r.topic.kind === "general" && !isActive && "text-white/55")}>{r.topic.title}</span>
         {r.attention && <span className="size-1.5 shrink-0 rounded-full bg-[#facc15] shadow-[0_0_6px_#facc15]" aria-label="needs you" title="Needs you" />}
@@ -529,6 +607,7 @@ function TopicRow({ row: r }: { row: Row }) {
           <MoreHorizontal className="size-3" />
         </PopoverTrigger>
         <PopoverContent side="right" align="start" className="w-44 p-1">
+          {extraMenu?.(() => setMenu(false))}
           <MenuItem icon={Eraser} label="Clear chat" danger onClick={() => (setMenu(false), setMode("clear"))} />
           {custom && (
             <>

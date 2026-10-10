@@ -82,7 +82,9 @@ CREATE TABLE IF NOT EXISTS topics (  -- user-created custom topics (projects + "
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     color TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    parent TEXT,                       -- subtopics: the group topic they're filed under (e.g. "classes")
+    kind TEXT NOT NULL DEFAULT 'custom'  -- 'custom' | 'class' (a subtopic with its one chat) | 'group' (a folder, no chat)
 );
 CREATE TABLE IF NOT EXISTS conversation_aliases (  -- old conversation id -> the canonical topic chat it was merged into
     old_id TEXT PRIMARY KEY,
@@ -136,6 +138,8 @@ GENERAL_TOPIC = "general"
 CUSTOM_TOPIC_PREFIX = "topic-"
 TOPICS_MIGRATION = "topics_v1"
 ONE_CHAT_MIGRATION = "one_chat_per_topic_v1"
+TOPIC_PARENTS_MIGRATION = "topic_parents_v1"
+GROUP_KIND = "group"
 CANONICAL_PREFIX = "chat-"
 GENERAL_TITLE = "General"
 LEGACY_DEFAULT = "default"
@@ -178,8 +182,24 @@ class Database:
         return {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
     def _migrate(self) -> None:
+        self._migrate_topic_parents()
         self._migrate_topics()
         self._migrate_one_chat()
+
+    def _migrate_topic_parents(self) -> None:
+        """Idempotent: topics gain `parent` + `kind` (subtopics such as classes under the "Classes" group). Older DBs
+        are copied to `<db>.bak-topicparents-<ts>` before the ALTER; fresh DBs already have the columns."""
+        cols = self._columns("topics")
+        missing = [c for c in ("parent", "kind") if c not in cols]
+        if missing:
+            self._backup("topicparents")
+            if "parent" in missing:
+                self.conn.execute("ALTER TABLE topics ADD COLUMN parent TEXT")
+            if "kind" in missing:
+                self.conn.execute("ALTER TABLE topics ADD COLUMN kind TEXT NOT NULL DEFAULT 'custom'")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS topics_parent ON topics(parent)")
+        if not self.conn.execute("SELECT 1 FROM meta WHERE key=?", (TOPIC_PARENTS_MIGRATION,)).fetchone():
+            self.conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", (TOPIC_PARENTS_MIGRATION, iso(now())))
 
     def _migrate_topics(self) -> None:
         """Idempotent: add conversations.topic / auto_created, then (once, recorded in `meta`) file every existing
@@ -626,15 +646,32 @@ class Database:
         return moved, removed
 
     # ---- topics ----
+    # Group topics (kind "group", e.g. "classes") are folders: they have no chat and aren't listed as custom topics.
+    # Their subtopics (kind "class", parent "classes") are ordinary topics with exactly one chat each.
     def custom_topics(self) -> list[sqlite3.Row]:
-        return self.query("SELECT * FROM topics ORDER BY created_at, rowid")
+        return self.query("SELECT * FROM topics WHERE kind != ? ORDER BY created_at, rowid", (GROUP_KIND,))
 
     def custom_topic(self, topic_id: str) -> sqlite3.Row | None:
+        return self.one("SELECT * FROM topics WHERE id=? AND kind != ?", (topic_id, GROUP_KIND))
+
+    def topic_row(self, topic_id: str) -> sqlite3.Row | None:
+        """Any stored topic, groups included."""
         return self.one("SELECT * FROM topics WHERE id=?", (topic_id,))
 
-    def create_topic(self, topic_id: str, title: str, color: str | None = None) -> sqlite3.Row:
-        self.execute("INSERT INTO topics(id,title,color,created_at) VALUES (?,?,?,?)", (topic_id, title, color, iso(now())))
-        return self.custom_topic(topic_id)  # type: ignore[return-value]
+    def child_topics(self, parent: str) -> list[sqlite3.Row]:
+        return self.query("SELECT * FROM topics WHERE parent=? ORDER BY title COLLATE NOCASE, rowid", (parent,))
+
+    def create_topic(self, topic_id: str, title: str, color: str | None = None, *, parent: str | None = None,
+                     kind: str = "custom") -> sqlite3.Row:
+        self.execute("INSERT INTO topics(id,title,color,created_at,parent,kind) VALUES (?,?,?,?,?,?)",
+                     (topic_id, title, color, iso(now()), parent, kind))
+        return self.topic_row(topic_id)  # type: ignore[return-value]
+
+    def ensure_group_topic(self, topic_id: str, title: str) -> sqlite3.Row:
+        """A folder topic (no chat). Idempotent."""
+        self.execute("INSERT OR IGNORE INTO topics(id,title,color,created_at,parent,kind) VALUES (?,?,NULL,?,NULL,?)",
+                     (topic_id, title, iso(now()), GROUP_KIND))
+        return self.topic_row(topic_id)  # type: ignore[return-value]
 
     def rename_topic(self, topic_id: str, title: str) -> sqlite3.Row | None:
         with self._lock:

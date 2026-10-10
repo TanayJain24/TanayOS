@@ -1,16 +1,26 @@
-// Topic folders: every conversation belongs to a project, "general", or a user-created custom topic.
+// Topic folders: every conversation belongs to a project, "general", a user-created custom topic, or a class
+// (a subtopic "class-<code>" filed under the "Classes" group; the server lists classes as custom topics).
 
 import type { Conversation, Project, Topic } from "./types";
 
 export const GENERAL = "general";
 export const GENERAL_COLOR = "#8b8fa3";
 export const CUSTOM_COLOR = "#a78bfa";
+export const CLASS_COLOR = "#e5e7eb";
+
+/** The "Classes" group (a folder with no chat) and its subtopics' id prefix ("class-cs373"). */
+export const CLASSES_GROUP = "classes";
+export const CLASS_PREFIX = "class-";
+export const isClassId = (id: string | null | undefined): id is string => !!id && id.startsWith(CLASS_PREFIX);
 
 export interface TopicInfo {
   id: string;
   title: string;
-  kind: Topic["kind"];
+  /** "class": a class subtopic (one chat) under the Classes group. */
+  kind: Topic["kind"] | "class";
   color: string;
+  /** Group topic this one is filed under (classes → "classes"). */
+  parent?: string;
   /** Project topic whose project is archived (Project.status === "ARCHIVED"): filed under "Archived". */
   archived?: boolean;
 }
@@ -27,11 +37,12 @@ export function topicInfo(id: string | null | undefined, projects: Project[], to
   const p = id ? projects.find((x) => x.id === id) : undefined;
   if (p) return { id: p.id, title: p.name, kind: "project", color: p.color ?? "#c9c9d6", ...(p.status === "ARCHIVED" ? { archived: true } : {}) };
   const t = id ? topics.find((x) => x.id === id && x.kind === "custom") : undefined;
+  if (t && isClassId(t.id)) return { id: t.id, title: t.title, kind: "class", color: t.color ?? CLASS_COLOR, parent: CLASSES_GROUP };
   if (t) return { id: t.id, title: t.title, kind: "custom", color: t.color ?? CUSTOM_COLOR };
   return { id: GENERAL, title: "General", kind: "general", color: GENERAL_COLOR };
 }
 
-/** Every topic a chat can live in: projects, general, then custom topics. */
+/** Every topic a chat can live in: projects, general, then custom topics and classes. */
 export function allTopics(projects: Project[], topics: Topic[]): TopicInfo[] {
   return [
     ...projects.map((p) => topicInfo(p.id, projects, topics)),
@@ -127,5 +138,9 @@ export function orderTopics(all: TopicInfo[], s: TopicChatState): TopicInfo[] {
     }),
   );
   const rank = (t: TopicInfo) => (t.archived ? 3 : t.kind === "project" ? 0 : t.kind === "general" ? 1 : 2);
-  return [...all].sort((a, b) => rank(a) - rank(b) || (recency.get(b.id) ?? "").localeCompare(recency.get(a.id) ?? ""));
+  // classes keep a stable alphabetical order inside their group (CS 373 before CS 471)
+  const byTitle = (a: TopicInfo, b: TopicInfo) => (a.kind === "class" && b.kind === "class" ? a.title.localeCompare(b.title) : 0);
+  return [...all].sort(
+    (a, b) => rank(a) - rank(b) || byTitle(a, b) || (recency.get(b.id) ?? "").localeCompare(recency.get(a.id) ?? ""),
+  );
 }

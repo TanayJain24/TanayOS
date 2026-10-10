@@ -5,6 +5,8 @@
 //   only asked about tabs whose origin is in that list, and then only with the origin — never a path or query.
 //   Any other tab (Gemini, Overleaf, OAuth redirects, …) causes no request at all.
 // - Handles "Verify on staging" clicks relayed from the TanayOS web UI (content/tanayos-bridge.js).
+// - Relays Gradescope deadline syncs from content/gradescope.js (runs only on Gradescope pages you open) to
+//   POST /api/integrations/school/gradescope/sync, and badges Gradescope tabs with how long ago that sync was.
 import { api, fetchOrigins, matchOriginApi, normOrigin, pageOrigin, reviewOf, ApiError } from "./lib/api.js";
 
 const ORIGINS_MS = 60_000; // refresh the known-origins list at least this often
@@ -170,9 +172,83 @@ function scheduleTab(tabId, url, opts) {
     setTimeout(async () => {
       timers.delete(tabId);
       const entry = await resolve(tabId, url, opts);
+      if (!entry.result && isGradescope(url)) {
+        await setGradescopeBadge(tabId);
+        return;
+      }
       await setBadge(tabId, entry.result);
     }, DEBOUNCE_MS),
   );
+}
+
+// ------------------------------------------------------------------ Gradescope deadline sync
+
+function isGradescope(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && (u.hostname === "www.gradescope.com" || u.hostname === "gradescope.com");
+  } catch {
+    return false;
+  }
+}
+
+function ago(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return "now";
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+}
+
+/** Badge on a Gradescope tab: how long ago the last sync to TanayOS was (green), or "!" if it failed (red). */
+async function setGradescopeBadge(tabId) {
+  let last = null;
+  try {
+    ({ gradescopeSync: last = null } = await chrome.storage.local.get("gradescopeSync"));
+  } catch {}
+  let text = "";
+  let color = "#3fb68b";
+  let title = "TanayOS: Gradescope deadlines not synced yet";
+  if (last && last.ok) {
+    const when = new Date(last.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+    text = ago(Date.now() - last.at);
+    title = `TanayOS: Gradescope synced ${when} — ${last.count} assignment${last.count === 1 ? "" : "s"} stored`;
+  } else if (last && !last.ok) {
+    text = "!";
+    color = "#f0616d";
+    title = `TanayOS: Gradescope sync failed — ${last.error || "is TanayOS running?"}`;
+  }
+  try {
+    await chrome.action.setBadgeText({ tabId, text });
+    if (text) {
+      await chrome.action.setBadgeBackgroundColor({ tabId, color });
+      if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" });
+    }
+    await chrome.action.setTitle({ tabId, title });
+  } catch {}
+}
+
+const MAX_ASSIGNMENTS = 2000;
+
+async function gradescopeSync(payload, tabId) {
+  const body = {
+    page: String(payload.page || ""),
+    courses: (Array.isArray(payload.courses) ? payload.courses : []).slice(0, 200),
+    assignments: (Array.isArray(payload.assignments) ? payload.assignments : []).slice(0, MAX_ASSIGNMENTS),
+    complete_course_ids: (Array.isArray(payload.complete_course_ids) ? payload.complete_course_ids : []).slice(0, 200),
+  };
+  let record;
+  try {
+    const res = await api("/integrations/school/gradescope/sync", { method: "POST", body, timeout: 15000 });
+    record = { at: Date.now(), ok: true, count: res.count, stored: res.stored, page: body.page };
+  } catch (e) {
+    record = { at: Date.now(), ok: false, error: e instanceof ApiError ? e.message : "TanayOS isn't running" };
+  }
+  try {
+    await chrome.storage.local.set({ gradescopeSync: record });
+  } catch {}
+  if (tabId != null) await setGradescopeBadge(tabId);
+  return record;
 }
 
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
@@ -258,6 +334,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fromExtension = sender.id === chrome.runtime.id && !sender.tab; // side panel
   const fromUi = sender.id === chrome.runtime.id && sender.tab && UI_ORIGINS.has(sender.origin || pageOrigin(sender.url));
 
+  if (msg.type === "gradescope-sync") {
+    // Only from our own content script on a Gradescope tab.
+    if (sender.id !== chrome.runtime.id || !sender.tab || !isGradescope(sender.url || sender.tab.url || "")) return;
+    if (!msg.payload || typeof msg.payload !== "object") return;
+    gradescopeSync(msg.payload, sender.tab.id).then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
   if (msg.type === "verify-open" && fromUi) {
     verifyOpen(msg, sender, sendResponse);
     return true;

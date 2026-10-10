@@ -558,3 +558,167 @@ def _content_words(text: str, projects: list[ProjectConfig]) -> int:
     t = _FU_NO_PLAN_RE.sub(" ", t)
     words = re.findall(r"[a-z0-9']+", t.lower())
     return sum(1 for w in words if w not in _STOP)
+
+
+# ---------- classes (course subtopics: "class-cs373") ----------
+
+CLASS_MARKER = "class:"  # RouterDecision.tools entry naming the class a decision is about ("class:class-cs373")
+
+
+@dataclass(frozen=True)
+class ClassRef:
+    """A course the user takes (docs/CONTRACTS.md "Classes"). `id` = "class-<code>", `code` = "cs373"."""
+    id: str
+    code: str
+    name: str = ""  # "Data Mining & Machine Learning"
+    aliases: tuple[str, ...] = ()
+    has_folder: bool = False
+
+    @property
+    def label(self) -> str:
+        m = re.match(r"^([a-z]+)(\d+)$", self.code)
+        return f"{m.group(1).upper()} {m.group(2)}" if m else self.code.upper()
+
+
+@dataclass
+class ClassMatch:
+    ref: ClassRef
+    term: str
+    start: int
+    end: int
+    by_code: bool  # matched the course code / id (strong), not just the name or an alias
+
+
+_NAME_STOP = {"introduction", "intro", "to", "the", "of", "and", "&", "i", "ii", "in", "for", "a"}
+
+
+def _class_terms(c: ClassRef) -> list[tuple[str, bool]]:
+    """(term, by_code) pairs. Codes in every common spelling; the course name (and its part before "&"/"and",
+    e.g. "data mining") when it's specific enough; the user's aliases."""
+    terms: dict[str, bool] = {}
+    m = re.match(r"^([a-z]+)(\d+)$", c.code)
+    if m:
+        d, n = m.groups()
+        for t in (f"{d}{n}", f"{d} {n}", f"{d}-{n}", f"{d}{n}00", f"{d} {n}00", c.id):
+            terms[t] = True
+    else:
+        terms[c.code] = True
+    name = " ".join(c.name.lower().split())
+    if name:
+        parts = [name] + [p.strip() for p in re.split(r"\s+(?:&|and)\s+", name) if p.strip()]
+        for p in parts:
+            p = re.sub(r"^(introduction|intro)\s+to\s+(the\s+)?", "", p).strip()
+            words = [w for w in p.split() if w not in _NAME_STOP]
+            if len(words) >= 2 or (len(words) == 1 and len(words[0]) >= 9):
+                terms.setdefault(p, False)
+    for a in c.aliases:
+        a = " ".join(a.lower().split())
+        if len(a) >= 2:
+            terms.setdefault(a, bool(re.fullmatch(r"[a-z]{2,5}[\s-]?\d{3}(00)?", a)))
+    return sorted(terms.items(), key=lambda kv: -len(kv[0]))
+
+
+def match_class(message: str, classes: list[ClassRef] | tuple[ClassRef, ...] | None) -> ClassMatch | None:
+    """The class the message names ("cs373", "CS 373", "data mining", an alias), code mentions first."""
+    if not classes:
+        return None
+    text = _norm(message)
+    best: ClassMatch | None = None
+    for c in classes:
+        for term, by_code in _class_terms(c):
+            for m in _term_regex(term).finditer(text):
+                cand = ClassMatch(c, term, m.start(), m.end(), by_code)
+                if best is None or (cand.by_code, cand.end - cand.start, -cand.start) > \
+                        (best.by_code, best.end - best.start, -best.start):
+                    best = cand
+    return best
+
+
+def _strong_project(message: str, projects: list[ProjectConfig]) -> ProjectMatch | None:
+    """A project named by id/name or a distinctive alias (not "dashboard", "model", …)."""
+    strong = [m for m in match_projects(message, projects) if m.primary or not is_generic_alias(m.term)]
+    return max(strong, key=lambda m: (m.primary, m.end - m.start, -m.start)) if strong else None
+
+
+_CLASS_CODE_NOUNS = re.compile(
+    r"\b(scripts?|programs?|code|coding|functions?|notebooks?|jupyter|ipynb|python|java|c\+\+|matlab|"
+    r"implementation|starter\s+code|unit\s+tests?|test\s+cases?|makefile|repo|folder|files?|\w+\.(?:py|ipynb|java|"
+    r"cpp|c|h|r|m|js|ts|sql|tex|csv)|plots?\s+(?:for|of|in)|compile|segfault|traceback|stack\s*trace)\b",
+    re.IGNORECASE)
+_CLASS_CODING_VERBS = re.compile(
+    r"^(?:write|implement|code|debug|fix|run|finish|complete|refactor|create|generate|make|build|set\s*up|"
+    r"organi[sz]e|clean\s*up|add|update|change|edit|modify|convert|port|test|plot|train|optimi[sz]e|delete|remove|rename|"
+    r"move|start\s+claude|"
+    r"start\s+(?:an?\s+)?agent|open\s+claude)\b",
+    re.IGNORECASE)
+
+
+def is_class_coding(message: str) -> bool:
+    """A request to do work in the class folder ("write a script for hw2", "debug my kmeans.py") rather than a
+    homework question ("how does k-means work", "solve problem 3")."""
+    text = strip_polite(_norm(message))
+    text = re.sub(r"^(?:for|in|on)\s+(?:my\s+)?[a-z]{2,5}\s?-?\d{3}(?:00)?\b[\s,:]*", "", text, flags=re.IGNORECASE)
+    if _QUESTION_START.search(text) and not re.match(r"^(can|could|would|will)\b", text, re.IGNORECASE):
+        return False
+    verb = bool(_CLASS_CODING_VERBS.search(text))
+    noun = bool(_CLASS_CODE_NOUNS.search(text))
+    if verb and noun:
+        return True
+    return verb and bool(re.search(r"\b(bug|error|exception|crash(es|ing)?|failing)\b", text, re.IGNORECASE))
+
+
+def class_of(decision: RouterDecision | None) -> str | None:
+    """The class id a decision is about (set by `route_class`)."""
+    if decision is None:
+        return None
+    for t in decision.tools or []:
+        if t.startswith(CLASS_MARKER):
+            return t[len(CLASS_MARKER):]
+    return None
+
+
+def route_class(
+    message: str, projects: list[ProjectConfig], classes: list[ClassRef] | tuple[ClassRef, ...] | None, *,
+    current_class: str | ClassRef | None = None, has_image: bool = False,
+) -> RouterDecision | None:
+    """Class routing (deterministic). Returns None when the message isn't about a class.
+    - A message naming a course by code ("cs373", "CS 373") is about that class; by name/alias ("data mining") only
+      when it doesn't also name a project.
+    - Inside a class chat (`current_class`), messages that name no project stick to the class.
+    - State/usage questions and slash commands keep their normal routing.
+    - Intent: coding_task when it asks for work in the class folder (and the class has one), image_question with an
+      image, else general_question (answered by Gemini with the class directions in context)."""
+    if not classes or message.lstrip().startswith("/"):
+        return None
+    cur = None
+    if current_class is not None:
+        cid = current_class.id if isinstance(current_class, ClassRef) else str(current_class)
+        cur = next((c for c in classes if c.id == cid), None)
+    named = match_class(message, classes)
+    proj = _strong_project(message, projects)
+    if named is None and cur is None:
+        return None
+    if named is not None and proj is not None and not (named.by_code and not proj.primary):
+        return None  # names a project by its id/name (or the class only by name): the project wins
+    if named is None and proj is not None:
+        return None  # inside a class chat, a message about a project goes to that project
+    cls = named.ref if named is not None else cur
+    assert cls is not None
+    base = apply_rules(message, projects, has_image=has_image)
+    if base.intent in ("system_query", "usage_query") and base.confidence >= 0.85:
+        return None
+    where = "mentions" if named is not None else "in the"
+    tail = f"{where} {cls.label}" + ("" if named is not None else " chat")
+    if has_image:
+        intent, reason = "image_question", f"image question · {tail}"
+    elif is_class_coding(message):
+        if cls.has_folder:
+            intent, reason = "coding_task", f"work in the {cls.label} folder · {tail}"
+        else:
+            intent, reason = "general_question", f"coding help (no {cls.label} folder set) · {tail}"
+    else:
+        intent, reason = "general_question", f"class question · {tail}"
+    d = make_decision(intent, project=None, message=message, confidence=0.9, reason=reason, decided_by="rules",
+                      task_title=clean_title(message) if intent == "coding_task" else None)
+    d.tools = [*d.tools, CLASS_MARKER + cls.id]
+    return d

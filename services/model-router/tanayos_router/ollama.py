@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -20,6 +21,36 @@ _THINK_RE = re.compile(r"<think>.*?(</think>|$)", re.DOTALL | re.IGNORECASE)
 def strip_think(text: str) -> str:
     """qwen3 may emit <think>...</think> even with think=false on older Ollama builds."""
     return _THINK_RE.sub("", text or "").strip()
+
+
+# ---------- health (in memory; read by the doctor via tanayos_router.answerer.provider_health) ----------
+# status: unknown | up | slow (an answer took > SLOW_MS) | down (not reachable) | error
+SLOW_MS = 20_000
+_HEALTH: dict[str, Any] = {"status": "unknown"}
+
+
+def record_ollama(status: str, *, latency_ms: int | None = None, model: str | None = None, detail: str = "",
+                  output_tokens: int | None = None) -> None:
+    prev = dict(_HEALTH)
+    now_s = datetime.now(timezone.utc).isoformat()
+    _HEALTH.clear()
+    _HEALTH.update({
+        "status": status, "at": now_s, "detail": detail[:200],
+        "model": model or prev.get("model"),
+        # keep the last measured answer latency when this was just a reachability probe
+        "latency_ms": latency_ms if latency_ms is not None else prev.get("latency_ms"),
+        "output_tokens": output_tokens if output_tokens is not None else prev.get("output_tokens"),
+        "last_ok_at": now_s if status in ("up", "slow") else prev.get("last_ok_at"),
+    })
+
+
+def ollama_health() -> dict[str, Any]:
+    return dict(_HEALTH)
+
+
+def reset_ollama_health() -> None:
+    _HEALTH.clear()
+    _HEALTH["status"] = "unknown"
 
 
 class OllamaError(RuntimeError):
@@ -134,14 +165,21 @@ class OllamaProvider:
             body["format"] = format
         t0 = time.perf_counter()
         try:
-            data = await self._post("/api/chat", body, timeout or self.settings.answer_timeout_s)
-        except OllamaError as exc:
-            # Models without thinking support reject "think"; retry once without it.
-            if "think" in str(exc).lower() and "HTTP 400" in str(exc):
-                body.pop("think", None)
+            try:
                 data = await self._post("/api/chat", body, timeout or self.settings.answer_timeout_s)
-            else:
-                raise
+            except OllamaError as exc:
+                # Models without thinking support reject "think"; retry once without it.
+                if "think" in str(exc).lower() and "HTTP 400" in str(exc):
+                    body.pop("think", None)
+                    data = await self._post("/api/chat", body, timeout or self.settings.answer_timeout_s)
+                else:
+                    raise
+        except OllamaUnavailable as exc:
+            record_ollama("down", model=model, detail=str(exc))
+            raise
+        except OllamaError as exc:
+            record_ollama("error", model=model, detail=str(exc))
+            raise
         latency = int((time.perf_counter() - t0) * 1000)
         text = strip_think((data.get("message") or {}).get("content", ""))
         res = LocalResult(
@@ -152,6 +190,8 @@ class OllamaProvider:
             latency_ms=latency,
         )
         self.last_result = res
+        record_ollama("slow" if latency > SLOW_MS else "up", latency_ms=latency, model=model,
+                      output_tokens=res.output_tokens)
         return res
 
     # ---- LocalModelProvider protocol ----
@@ -240,9 +280,14 @@ class OllamaProvider:
     async def health(self) -> bool:
         try:
             await self._get("/api/tags", timeout=2.0)
-            return True
+        except OllamaUnavailable as exc:
+            record_ollama("down", detail=str(exc))
+            return False
         except OllamaError:
             return False
+        if _HEALTH.get("status") in ("unknown", "down"):
+            record_ollama("up", detail="reachable")
+        return True
 
     # ---- discovery ----
     async def tags(self) -> list[dict]:

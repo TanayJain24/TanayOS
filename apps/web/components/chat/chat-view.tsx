@@ -1,5 +1,6 @@
 "use client";
 
+import { GmailInboxPanel } from "@/components/integrations/gmail";
 import type { CSSProperties } from "react";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
@@ -105,6 +106,11 @@ export function ChatView() {
         </div>
       ) : (
         <MessageList className="min-h-0 flex-1" innerClassName={`${COLUMN} py-6`} />
+      )}
+      {topic.id === "topic-inbox" && (
+        <div className={`${COLUMN} shrink-0 pt-2`}>
+          <GmailInboxPanel compact showFyi={false} />
+        </div>
       )}
       <div className={`${COLUMN} shrink-0 pt-2 pb-4`} data-chat-composer>
         <ChatComposer hero autoFocus />

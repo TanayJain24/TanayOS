@@ -19,7 +19,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("tanayos.attention")
 
 # most urgent first (the UI sorts projects by their first item)
-PRIORITY = ["needs_answer", "needs_work", "needs_confirmation", "checks_failed", "agent_failed", "ready_to_push", "task_done"]
+PRIORITY = ["needs_answer", "needs_work", "needs_confirmation", "checks_failed", "deploy_failed", "agent_failed",
+            "ready_to_push", "task_done"]
 CONFIRM_MAX_AGE = timedelta(hours=48)  # an old "Start Claude on X?" button stops glowing
 CONVERSATIONS_SCANNED = 30
 MESSAGES_PER_CONVERSATION = 8
@@ -67,6 +68,8 @@ def _signature(st: ShipState | None, item: ProjectAttention) -> str:
     """What a dismissal is tied to: the same run + stage stays dismissed, a new run/stage glows again."""
     if item.kind == "needs_confirmation":
         return f"msg:{item.command}:{item.created_at.isoformat()}"
+    if item.kind == "deploy_failed":  # a new failed deploy glows again after a dismissal
+        return f"deploy:{item.command}"
     return f"{st.agent_id if st else ''}:{st.stage if st else ''}:{item.kind}"
 
 
@@ -145,6 +148,13 @@ class AttentionService:
                 pass
             for it in items:
                 it.conversation_id = conv
+        try:  # failed production deploys (deploys integration)
+            from .integrations.deploys import project_alerts
+            for a in project_alerts(cfg.id):
+                items.append(ProjectAttention(kind="deploy_failed", message=a["message"], created_at=a["created_at"],
+                                              url=a.get("url"), command=str(a.get("deploy_id") or "")))
+        except Exception:
+            pass
         confirmations = self.pending_confirmations() if confirmations is None else confirmations
         if cfg.id in confirmations:
             items.append(confirmations[cfg.id])

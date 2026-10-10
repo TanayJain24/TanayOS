@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- Dev check for content/gradescope.js without Gradescope or Chrome APIs:
+     cd extension && python3 -m http.server 8765 --bind 127.0.0.1
+     open http://127.0.0.1:8765/dev/gradescope-fixture.html
+     The page fakes a Gradescope course page (markup modelled on the student assignments table), stubs
+     chrome.runtime/storage, rewrites the URL to /courses/812345 and loads the real content script. The payload it
+     would send to TanayOS is printed below. -->
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>CS 37300 | Gradescope</title>
+  <style>body{font:13px system-ui;background:#111;color:#ddd;padding:16px} pre{background:#000;padding:12px;white-space:pre-wrap}</style>
+</head>
+<body>
+  <h1 class="courseHeader--title">CS 37300</h1>
+  <div class="courseHeader--term">Fall 2026</div>
+  <table id="assignments-student-table" class="table">
+    <thead><tr><th>Name</th><th>Status</th><th>Released</th><th>Due</th></tr></thead>
+    <tbody>
+      <tr role="row">
+        <th class="table--primaryLink" role="rowheader" scope="row">
+          <a aria-label="View HW3" href="/courses/812345/assignments/5001/submissions/99">HW3</a>
+        </th>
+        <td class="submissionStatus"><div class="submissionStatus--text">Submitted</div></td>
+        <td><div class="submissionTimeChart">
+          <span class="submissionTimeChart--releaseDate" datetime="2026-10-01 00:00:00 -0400">Oct 01</span>
+          <span class="submissionTimeChart--dueDate" datetime="2026-10-16 23:59:00 -0400">Due: Oct 16 at 11:59PM</span>
+          <span class="submissionTimeChart--dueDate" datetime="2026-10-18 23:59:00 -0400">Late Due Date: Oct 18 at 11:59PM</span>
+        </div></td>
+      </tr>
+      <tr role="row">
+        <th class="table--primaryLink" role="rowheader" scope="row">
+          <button class="js-submitAssignment" data-assignment-id="5002" data-assignment-title="HW4 (programming)">HW4 (programming)</button>
+        </th>
+        <td class="submissionStatus"><div class="submissionStatus--text">No Submission</div></td>
+        <td><time class="submissionTimeChart--dueDate" datetime="2026-10-23T23:59:00-04:00">Oct 23 at 11:59PM</time></td>
+      </tr>
+      <tr role="row">
+        <th class="table--primaryLink" role="rowheader" scope="row"><a href="/courses/812345/assignments/5003/submissions/7">Exam 1</a></th>
+        <td class="submissionStatus"><div class="submissionStatus--score">10.0 / 12.0</div></td>
+        <td>Due: Oct 1 at 8:00PM</td>
+      </tr>
+    </tbody>
+  </table>
+  <h2>Payload sent to the service worker</h2>
+  <pre id="out">(waiting…)</pre>
+  <script>
+    history.replaceState(null, "", "/courses/812345");
+    window.chrome = {
+      runtime: {
+        lastError: null,
+        sendMessage(msg, cb) {
+          document.getElementById("out").textContent = JSON.stringify(msg, null, 2);
+          window.__payload = msg;
+          cb && cb({ ok: true });
+        },
+      },
+      storage: { local: { get: async () => ({}), set: async () => {} } },
+    };
+  </script>
+  <script src="/content/gradescope.js"></script>
+</body>
+</html>

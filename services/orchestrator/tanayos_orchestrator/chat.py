@@ -404,6 +404,9 @@ class ChatService:
         """Move only when the message clearly belongs to another project's topic; otherwise stay (and suggest a
         move when the local model picked another project). General questions in a project chat stay."""
         cur = req.conversation_id
+        cls_place = self._place_class(cur, topic, decision)
+        if cls_place is not None:
+            return cls_place
         target = decision.project
         cfg = self.orch.project_config(target) if target else None
         if cfg is None or target == topic or canonical_chat_id(target) == cur:
@@ -430,6 +433,42 @@ class ChatService:
         return Placement(dest, created=created, moved=ChatMove(
             from_conversation_id=cur, to_conversation_id=dest, topic=target, reason=reason,
             confidence=decision.confidence))
+
+    def _place_class(self, cur: str, topic: str, decision: RouterDecision) -> Placement | None:
+        """Class subtopics (docs/CONTRACTS.md "Classes"): a decision about a class (`tools` "class:<id>", set by the
+        router's class rules when the message names the course) is filed into that class's one chat — same `moved`
+        / Undo flow as projects. Inside the class chat itself it stays."""
+        cls = _rules.class_of(decision) if _rules is not None and hasattr(_rules, "class_of") else None
+        if not cls:
+            return None
+        if cls == topic or canonical_chat_id(cls) == cur or not topic_exists(self.orch, cls):
+            return Placement(cur)
+        db = self.orch.db
+        canon = canonical_chat_id(cls)
+        created = db.get_conversation(canon) is None
+        title = db.topic_title(cls)
+        dest = db.ensure_topic_chat(cls, title)
+        return Placement(dest, created=created, moved=ChatMove(
+            from_conversation_id=cur, to_conversation_id=dest, topic=cls,
+            reason=f"mentions {title.split(' · ')[0]}", confidence=decision.confidence))
+
+    def _current_class(self, topic: str) -> str | None:
+        """The class whose chat this is (sticky context like a project chat), else None."""
+        if not topic or not topic.startswith("class-"):
+            return None
+        try:
+            row = self.orch.db.topic_row(topic)
+        except Exception:
+            return None
+        return topic if row is not None and row["kind"] == "class" else None
+
+    def _class_refs(self) -> list:
+        try:
+            from .integrations.classes_store import class_refs
+            return class_refs(self.orch)
+        except Exception as exc:
+            log.error("could not load classes for routing: %r", exc)
+            return []
 
     async def _update_attention(self, decision: RouterDecision | None, reply: ChatMessage) -> None:
         """A message routed to a project answers Claude's open questions there; then re-push attention
@@ -461,6 +500,7 @@ class ChatService:
         has_image = bool(req.attachments)
         history = self._recent(req.conversation_id)
         current = self._topic_project(topic)  # the chat's project: the default for messages naming none
+        current_class = self._current_class(topic)  # or the chat's class (classes are subtopics, not projects)
 
         # "yes" / "implement that" / "no no that's for tanayos": resolve against the previous request
         # (follow-ups always stay in the current conversation)
@@ -474,7 +514,7 @@ class ChatService:
                 return handled[0], handled[1], None
 
         try:
-            decision = await self._route(req.message, projects, has_image, history, current)
+            decision = await self._route(req.message, projects, has_image, history, current, current_class)
         except Exception as exc:
             log.error("router failed (%r); using keyword fallback", exc)
             decision = await fallbacks.FallbackRouter().route(
@@ -498,7 +538,7 @@ class ChatService:
     async def _handle_intent(self, req: ChatRequest, decision: RouterDecision) -> tuple[ChatMessage, RouterDecision]:
         orch = self.orch
         intent = decision.intent
-        if intent not in ("system_query", "usage_query"):
+        if intent != "usage_query":
             # integrations (calendar, todoist, email, deadlines, memory, classes…) may claim the message
             from . import integrations
             claimed = await integrations.handle_chat(orch, req, decision)
@@ -519,20 +559,31 @@ class ChatService:
     # ---- history / follow-ups
     def _recent(self, conversation_id: str) -> list[ChatMessage]:
         try:
+            # gmail digests carry untrusted sender/subject text: never feed them to the router
             return [m for m in self.orch.db.chat_history(conversation_id, limit=HISTORY_LOAD)
-                    if m.role in ("user", "assistant")]
+                    if m.role in ("user", "assistant") and m.provider != "gmail"]
         except Exception as exc:
             log.error("could not load chat history: %r", exc)
             return []
 
     async def _route(self, message: str, projects: list[ProjectConfig], has_image: bool,
-                     history: list[ChatMessage], current: ProjectConfig | None = None) -> RouterDecision:
+                     history: list[ChatMessage], current: ProjectConfig | None = None,
+                     current_class: str | None = None) -> RouterDecision:
         router = self.orch.router
         try:
             params = inspect.signature(router.route).parameters
         except (TypeError, ValueError):
             params = {}
         kw: dict = {}
+        classes = self._class_refs()
+        if classes:
+            if "classes" in params:
+                kw["classes"] = classes
+                kw["current_class"] = current_class
+            elif _rules is not None and hasattr(_rules, "route_class"):  # a router without class support
+                d = _rules.route_class(message, projects, classes, current_class=current_class, has_image=has_image)
+                if d is not None:
+                    return d
         if "history" in params and history:
             kw["history"] = [(m.role, m.content) for m in history]
         if "current_project" in params and current is not None:
@@ -874,8 +925,11 @@ class ChatService:
         usage = getattr(res, "usage", None)
         if usage is not None:
             await orch.usage_sink(usage)  # idempotent by id, in case the answerer already reported it
+        text = getattr(res, "text", str(res))
+        if getattr(res, "fallback", False) and getattr(res, "note", None):
+            text += f"\n\n<sub>↪ {res.note}</sub>"  # e.g. "gemini-3.5-flash overloaded (503) → answered by local Qwen"
         return self._reply(
-            req, getattr(res, "text", str(res)), route=decision,
+            req, text, route=decision,
             provider=getattr(res, "provider", None) or "unknown", handoff_url=getattr(res, "handoff_url", None),
         )
 
@@ -910,6 +964,10 @@ class ChatService:
             return await self._stop(req, arg.split()[0])
         if cmd == "help":
             return self._reply(req, HELP)
+        from . import integrations  # /calendar-confirm, … owned by integrations
+        claimed = await integrations.handle_chat(self.orch, req, None)
+        if claimed is not None:
+            return claimed
         return self._reply(req, f"Unknown command `/{cmd}`.\n\n{HELP}")
 
     async def _stop(self, req: ChatRequest, agent_id: str) -> ChatMessage:

@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "TanayOS Verify",
   "short_name": "TanayOS",
-  "version": "0.1.0",
-  "description": "Check off what Claude says it fixed, right next to your staging/localhost tab. Talks only to your local TanayOS.",
+  "version": "0.2.0",
+  "description": "Check off what Claude fixed next to your staging/localhost tab, and sync Gradescope deadlines when you open Gradescope. Talks only to your local TanayOS.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon16.png",
@@ -26,13 +26,35 @@
   "side_panel": {
     "default_path": "sidepanel.html"
   },
-  "permissions": ["sidePanel", "tabs", "storage"],
-  "host_permissions": ["http://127.0.0.1:4200/*", "http://localhost:4200/*"],
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:4200/*",
+    "http://localhost:4200/*"
+  ],
   "content_scripts": [
     {
-      "matches": ["http://127.0.0.1:4100/*", "http://localhost:4100/*"],
-      "js": ["content/tanayos-bridge.js"],
+      "matches": [
+        "http://127.0.0.1:4100/*",
+        "http://localhost:4100/*"
+      ],
+      "js": [
+        "content/tanayos-bridge.js"
+      ],
       "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.gradescope.com/*"
+      ],
+      "js": [
+        "content/gradescope.js"
+      ],
+      "run_at": "document_idle",
       "all_frames": false
     }
   ],

@@ -54,6 +54,7 @@ const KIND_ICON: Record<AttentionKind, typeof Rocket> = {
   needs_confirmation: Play,
   checks_failed: AlertTriangle,
   agent_failed: AlertTriangle,
+  deploy_failed: AlertTriangle,
   needs_work: Wrench,
   ready_to_push: Rocket,
   task_done: CircleCheck,
