@@ -10,6 +10,7 @@ import {
   CircleDashed,
   CircleX,
   ExternalLink,
+  FileDiff,
   GitMerge,
   ListChecks,
   ListOrdered,
@@ -32,6 +33,9 @@ import { Dot } from "@/components/common/status";
 import { TaskDoneBadge } from "@/components/shell/task-done";
 import { reportCounts } from "@/lib/progress";
 import { DevServerControl } from "./dev-server-control";
+import { celebrate } from "@/components/chat/burst";
+import { LazyDiffSheet } from "@/components/chat/diff-sheet-lazy";
+import { play } from "@/lib/sound";
 import { PreexistingCallout, ReportCompactLine, ReportReview, VerifyChecklist, VerifyDialog, VerifyStagingButton, shipLinks } from "./ship-report";
 
 const POST_PUSH: ShipStage[] = ["pushed", "promoting", "promoted"];
@@ -46,6 +50,7 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
   const mode = useStore((s) => s.mode);
   const [busy, setBusy] = useState<Busy>(null);
   const [dialog, setDialog] = useState<null | "push" | "promote" | "verify">(null);
+  const [diffOpen, setDiffOpen] = useState(false);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -151,6 +156,11 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
           <GitMerge /> {promoteLabel}
         </Button>
       )}
+      {ship.agent_id && ship.stage !== "agent_running" && ship.stage !== "queued" && (
+        <Button size="sm" variant="ghost" onClick={() => setDiffOpen(true)} className="text-white/60 hover:text-white">
+          <FileDiff /> View diff
+        </Button>
+      )}
       {promoteHint && !compact && <span className="font-mono text-[10.5px] text-[#fbbf24]/80">{promoteHint}</span>}
       {!compact && showChecks && (
         <Button
@@ -195,11 +205,23 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
         review={counts}
         busy={busy === "promote"}
         onConfirm={async () => {
-          await run("promote", () => promoteShip(projectId), "Promote failed");
+          const ok = await run("promote", () => promoteShip(projectId), "Promote failed");
           setDialog(null);
+          if (ok && useStore.getState().ships[projectId]?.stage !== "failed") {
+            // production is live: a short, tasteful celebration (respects the effects level + sound setting)
+            celebrate();
+            play("celebrate");
+          }
         }}
       />
       <VerifyDialog open={dialog === "verify"} onOpenChange={(o) => setDialog(o ? "verify" : null)} project={project} ship={ship} promoteHint={promoteHint} />
+      <LazyDiffSheet
+        open={diffOpen}
+        onOpenChange={setDiffOpen}
+        agentId={ship.agent_id ?? null}
+        title={`${project.name} · changes`}
+        color={project.color ?? undefined}
+      />
     </>
   );
 
@@ -327,6 +349,47 @@ export function ShipPanel({ projectId, compact = false, className }: { projectId
 }
 
 /* ------------------------------- pieces ------------------------------- */
+
+/** "Push to <branch>" for chat cards: same confirm dialog as the panel; nothing when the project can't push now. */
+export function ShipPushAction({ projectId, className, onPushed }: { projectId: string; className?: string; onPushed?: () => void }) {
+  const project = useStore((s) => s.projects.find((p) => p.id === projectId));
+  const ship = useStore((s) => s.ships[projectId]);
+  const storedConfig = useStore((s) => s.shipConfigs[projectId]);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const config = effectiveShipConfig(storedConfig, ship);
+  if (!project || !ship || !ship.can_push || SHIP_STAGE[ship.stage].busy) return null;
+  if (config && !config.push_command) return null;
+  const branch = ship.current_branch ?? config?.branch ?? ship.branch ?? "remote";
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} className={className}>
+        <Upload className="size-3" /> Push to {branch}
+      </button>
+      <PushDialog
+        open={open}
+        onOpenChange={setOpen}
+        project={project}
+        ship={ship}
+        config={config}
+        branch={branch}
+        busy={busy}
+        onConfirm={async () => {
+          setBusy(true);
+          try {
+            await pushShip(projectId);
+            setOpen(false);
+            onPushed?.();
+          } catch (err) {
+            notifyError(`Push to ${branch} failed`, err);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+    </>
+  );
+}
 
 export function StagePill({ stage }: { stage: ShipStage }) {
   const m = SHIP_STAGE[stage];

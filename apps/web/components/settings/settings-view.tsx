@@ -7,11 +7,25 @@ import { DevServerControl } from "@/components/projects/dev-server-control";
 import { useExtensionDetected } from "@/lib/extension";
 import { useStore } from "@/lib/store";
 import { Page, PageHeader, Section } from "@/components/common/page";
+import { EffectsSection } from "./effects-section";
+import { HelpSection } from "./help-section";
+import { KeybindsSection } from "./keybinds-section";
 
 export function SettingsView() {
   const mode = useStore((s) => s.mode);
   const ws = useStore((s) => s.wsConnected);
   const health = useStore((s) => s.health);
+
+  // /settings#help, #shortcuts, #extension …: scroll there once the sections have rendered
+  useEffect(() => {
+    const go = () => {
+      const id = decodeURIComponent(window.location.hash.slice(1));
+      if (id) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    };
+    go();
+    window.addEventListener("hashchange", go);
+    return () => window.removeEventListener("hashchange", go);
+  }, []);
 
   const modeLabel =
     mode === "live" ? (ws ? "live" : "live · ws reconnecting") : mode === "mock" ? "mock data (opt-in)" : mode === "offline" ? "backend offline" : "connecting";
@@ -40,7 +54,21 @@ export function SettingsView() {
           </dl>
         </Section>
 
-        <DevServersSection />
+        <div id="help" className="scroll-mt-6">
+          <HelpSection />
+        </div>
+
+        <div id="shortcuts" className="scroll-mt-6">
+          <KeybindsSection />
+        </div>
+
+        <div id="effects" className="scroll-mt-6">
+          <EffectsSection />
+        </div>
+
+        <div id="dev-servers" className="scroll-mt-6">
+          <DevServersSection />
+        </div>
 
         <div id="extension" className="scroll-mt-6">
           <ExtensionSection />

@@ -10,7 +10,8 @@ import { Core } from "./core";
 import { ProjectNode, type NodeState } from "./project-node";
 
 export function Orbit() {
-  const projects = useStore((s) => s.projects);
+  const allProjects = useStore((s) => s.projects);
+  const projects = useMemo(() => allProjects.filter((p) => p.status !== "ARCHIVED"), [allProjects]);
   const agents = useStore((s) => s.agents);
   const ships = useStore((s) => s.ships);
   const mode = useStore((s) => s.mode);

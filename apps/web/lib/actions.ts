@@ -28,13 +28,16 @@ import { chatTitle, isAgentActive, useStore } from "./store";
 import { attentionKey } from "./attention";
 import { verdictOf } from "./progress";
 import { openSite } from "./launch";
+import { API_URL } from "./config";
 import type {
   Agent,
   AttentionKind,
   ChatAttachment,
   ChatMessage,
   Conversation,
+  Project,
   ProjectAttention,
+  ProjectStatus,
   ReviewVerdict,
   SendBackResult,
   ShipState,
@@ -545,6 +548,46 @@ export async function loadProjectDetail(id: string): Promise<ProjectDetail | nul
     activity: s.events.filter((e) => e.project_id === id),
   };
 }
+
+/* ------------------------------ archive ------------------------------ */
+
+/** PATCH /api/projects/{id} {status}. Kept here (not in api.ts) so it stays self-contained. */
+async function patchProjectStatus(id: string, status: ProjectStatus): Promise<Project> {
+  const res = await fetch(`${API_URL}/api/projects/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(detail || `HTTP ${res.status}`, res.status);
+  }
+  return (await res.json()) as Project;
+}
+
+/** Optimistic status flip; reverts (and rethrows) if the server refuses. Mock mode: local only. */
+async function setProjectStatus(id: string, status: ProjectStatus): Promise<void> {
+  const before = get().projects.find((p) => p.id === id);
+  if (!before || before.status === status) return;
+  get().upsertProject({ id, status });
+  if (!isLive()) return;
+  try {
+    get().upsertProject(await patchProjectStatus(id, status));
+  } catch (err) {
+    get().upsertProject({ id, status: before.status });
+    throw err;
+  }
+}
+
+/** Hide a project from the rail / constellation / attention. Chats, files and history are kept. */
+export const archiveProject = (id: string) => setProjectStatus(id, "ARCHIVED");
+export const unarchiveProject = (id: string) => setProjectStatus(id, "ACTIVE");
 
 export async function refreshModels(): Promise<void> {
   if (!isLive()) return;

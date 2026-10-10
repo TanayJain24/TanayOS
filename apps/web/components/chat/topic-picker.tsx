@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { Check } from "lucide-react";
+import { Archive, Check } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { allTopics, topicInfo, topicOf, type TopicInfo } from "@/lib/topics";
 import { cn } from "@/lib/utils";
@@ -34,22 +34,36 @@ export function useCurrentTopic(): TopicInfo {
 /** A list of every topic (projects, General, custom) to move a chat into. */
 export function TopicPicker({ current, onPick, className }: { current: string; onPick: (id: string) => void; className?: string }) {
   const all = useTopics();
+  const live = all.filter((t) => !t.archived);
+  const archived = all.filter((t) => t.archived);
+  const row = (t: TopicInfo) => (
+    <button
+      key={t.id}
+      type="button"
+      role="option"
+      aria-selected={t.id === current}
+      onClick={() => onPick(t.id)}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-white/[0.06] hover:text-white",
+        t.archived ? "text-white/45" : "text-white/75",
+      )}
+    >
+      <TopicDot color={t.color} className={t.archived ? "opacity-50" : undefined} />
+      <span className="min-w-0 flex-1 truncate">{t.title}</span>
+      {t.id === current && <Check className="size-3.5 text-white/50" />}
+    </button>
+  );
   return (
     <div className={cn("max-h-72 overflow-y-auto", className)} role="listbox" aria-label="Topics">
-      {all.map((t) => (
-        <button
-          key={t.id}
-          type="button"
-          role="option"
-          aria-selected={t.id === current}
-          onClick={() => onPick(t.id)}
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-white/75 transition-colors hover:bg-white/[0.06] hover:text-white"
-        >
-          <TopicDot color={t.color} />
-          <span className="min-w-0 flex-1 truncate">{t.title}</span>
-          {t.id === current && <Check className="size-3.5 text-white/50" />}
-        </button>
-      ))}
+      {live.map(row)}
+      {archived.length > 0 && (
+        <>
+          <div className="mt-1 flex items-center gap-1.5 border-t border-white/[0.06] px-2 pt-2 pb-1 font-mono text-[10px] tracking-widest text-white/30 uppercase">
+            <Archive className="size-3" /> Archived
+          </div>
+          {archived.map(row)}
+        </>
+      )}
     </div>
   );
 }

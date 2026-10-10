@@ -28,7 +28,7 @@ import { answerProject, confirmSuggested, dismissAttention, openUrl } from "@/li
 import { mockAgentConversation } from "@/lib/live";
 import { ATTENTION, ATTENTION_PRIORITY, chatConfirmations, projectAttention } from "@/lib/attention";
 import { PROJECT_STATUS_COLOR } from "@/lib/format";
-import { progressPercent, projectProgress } from "@/lib/progress";
+import { activityKind, fileFromActivity, fileFromOutput, progressPercent, projectProgress } from "@/lib/progress";
 import { verifyOnStaging } from "@/lib/extension";
 import { shipIsWarning, verifyTarget } from "@/lib/ship";
 import { isAgentActive, projectHasFailure, useStore } from "@/lib/store";
@@ -38,7 +38,14 @@ import { AgentProgressView } from "@/components/agents/agent-progress";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { monogram } from "@/components/home/project-node";
+import { useEffects } from "@/lib/effects";
+import { BreathGlow } from "@/components/effects/breath-glow";
+import { FailShake, FinishBurst, useAgentFinish } from "@/components/effects/finish-burst";
+import { Moons } from "@/components/effects/moons";
+import { ActivityTrail } from "@/components/effects/trail-canvas";
+import { TypingLine } from "@/components/effects/typing-line";
 
+const ACTIVITY_LABEL = { think: "exploring", edit: "editing", run: "working", commit: "committing", idle: "starting" } as const;
 const COLLAPSED_KEY = "tanayos.rail.collapsed";
 const SPRING = { type: "spring", stiffness: 380, damping: 30 } as const;
 
@@ -59,13 +66,20 @@ export interface RailItem {
   agents: number;
   percent: number | null;
   progress: AgentProgress | null;
+  /** the agent whose progress is shown (most recently started one with progress) */
+  agentId: string | null;
   failing: boolean;
   localUrl: string | null;
   /** "Verify on staging" target when there's a report to check off (null otherwise). */
   verify: { url: string; label: string } | null;
+  /** status ARCHIVED: hidden from the rail / constellation, never attention, listed last (still @-mentionable). */
+  archived: boolean;
 }
 
-/** Projects with their attention + agent state, attention first (most urgent kind, newest), then busy ones. */
+export const isArchived = (p: Pick<Project, "status">) => p.status === "ARCHIVED";
+
+/** Projects with their attention + agent state, attention first (most urgent kind, newest), then busy ones.
+ *  Archived projects come last with no attention (callers that draw the rail / planets filter them out). */
 export function useRailItems(): RailItem[] {
   const projects = useStore((s) => s.projects);
   const agents = useStore((s) => s.agents);
@@ -80,7 +94,9 @@ export function useRailItems(): RailItem[] {
       const ship = ships[p.id];
       const mine = agents.filter((a) => a.project_id === p.id && isAgentActive(a));
       const progress = mine.length ? projectProgress(agents, p.id) : null;
+      const lead = (progress && mine.find((a) => a.progress === progress)) || mine[0];
       const dev = devServers[p.id];
+      const archived = isArchived(p);
       return {
         project: p,
         color: p.color ?? "#c9c9d6",
@@ -88,14 +104,20 @@ export function useRailItems(): RailItem[] {
         agents: mine.length,
         percent: mine.length ? progressPercent(progress) : null,
         progress,
-        failing: p.status === "BLOCKED" || projectHasFailure(agents, p.id) || shipIsWarning(ship?.stage),
+        agentId: lead?.id ?? null,
+        failing: !archived && (p.status === "BLOCKED" || projectHasFailure(agents, p.id) || shipIsWarning(ship?.stage)),
         localUrl: ship?.local_url ?? (dev?.running ? dev.url : null),
         verify: ship?.report?.fixed.length && !["queued", "agent_running"].includes(ship.stage) ? verifyTarget(ship, p.staging_url) : null,
+        archived,
       };
     });
-    const rank = (x: RailItem) => (x.attention.length ? ATTENTION_PRIORITY.indexOf(x.attention[0].kind) : x.agents ? 50 : 100);
-    return items
-      .sort((a, b) => rank(a) - rank(b) || (b.attention[0]?.created_at ?? "").localeCompare(a.attention[0]?.created_at ?? "") || (order.get(a.project.id) ?? 0) - (order.get(b.project.id) ?? 0));
+    const rank = (x: RailItem) => (x.archived ? 1000 : x.attention.length ? ATTENTION_PRIORITY.indexOf(x.attention[0].kind) : x.agents ? 50 : 100);
+    return items.sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        (b.attention[0]?.created_at ?? "").localeCompare(a.attention[0]?.created_at ?? "") ||
+        (order.get(a.project.id) ?? 0) - (order.get(b.project.id) ?? 0),
+    );
   }, [projects, agents, ships, chat, dismissed, devServers]);
 }
 
@@ -187,7 +209,8 @@ export function ProjectRail() {
 }
 
 function RailBody({ collapsed, onToggle, onClose }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void }) {
-  const items = useRailItems();
+  const all = useRailItems();
+  const items = useMemo(() => all.filter((x) => !x.archived), [all]);
   const reduce = useReducedMotion();
   const waiting = items.filter((x) => x.attention.length).length;
   return (
@@ -215,7 +238,12 @@ function RailBody({ collapsed, onToggle, onClose }: { collapsed: boolean; onTogg
         )}
       </div>
 
-      <ul className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", collapsed ? "space-y-4 py-5" : "space-y-5 py-6")}>
+      <ul
+        className={cn(
+          "min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          collapsed ? "space-y-4 py-5" : "space-y-5 py-6",
+        )}
+      >
         {items.map((item) => (
           <motion.li key={item.project.id} layout={reduce ? false : "position"} transition={SPRING} className="flex justify-center">
             <RailNode item={item} collapsed={collapsed} onNavigate={onClose} />
@@ -258,9 +286,23 @@ function RailIconButton({ label, onClick, children }: { label: string; onClick: 
 /* ------------------------------ node ------------------------------ */
 
 function RailNode({ item, collapsed, onNavigate }: { item: RailItem; collapsed: boolean; onNavigate?: () => void }) {
-  const { project: p, color, attention, agents, percent, failing } = item;
+  const { project: p, color, attention, agents, percent, failing, progress, agentId } = item;
   const router = useRouter();
   const reduce = useReducedMotion();
+  const fx = useEffects();
+  const finish = useAgentFinish({ projectId: p.id });
+  const current = progress ? (progress.current ?? progress.todos.find((t) => t.status === "in_progress")?.content ?? null) : null;
+  // the file Claude is touching: from the activity line ("Editing visualization/server.py"), else the
+  // newest Read/Edit(...) in its terminal output. Only computed when the trail can show.
+  const trail = !collapsed && fx.full && agents > 0;
+  const fromOutput = useStore((s) => {
+    if (!trail || !agentId) return null;
+    const f = fileFromOutput(s.outputs[agentId]?.items);
+    return f ? `${f.editing ? "w" : "r"}${f.file}` : null;
+  });
+  const activityFile = fileFromActivity(current);
+  const file = activityFile ?? fromOutput?.slice(1) ?? null;
+  const editing = activityFile ? /^\s*(edit|writ|multiedit)/i.test(current ?? "") : fromOutput?.[0] === "w";
   const [open, setOpen] = useState(false);
   const size = collapsed ? 46 : 84;
   const top = attention[0];
@@ -279,132 +321,153 @@ function RailNode({ item, collapsed, onNavigate }: { item: RailItem; collapsed: 
 
   return (
     <div className="flex w-full flex-col items-center">
-      <Popover
-        open={open}
-        onOpenChange={(next, details) => {
-          // desktop: a click goes to the project page; touch: a tap opens the card
-          if (next && details.reason === "trigger-press" && window.matchMedia("(hover: hover)").matches) {
-            goProject();
-            return;
-          }
-          setOpen(next);
-        }}
-      >
-        <PopoverTrigger
-          openOnHover
-          delay={140}
-          closeDelay={160}
-          aria-label={`${p.name}${kind ? ` — ${kind.label}` : ""}`}
-          className="group relative shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-          style={{ width: size, height: size }}
+      <FailShake event={finish} className="flex justify-center">
+        <Popover
+          open={open}
+          onOpenChange={(next, details) => {
+            // desktop: a click goes to the project page; touch: a tap opens the card
+            if (next && details.reason === "trigger-press" && window.matchMedia("(hover: hover)").matches) {
+              goProject();
+              return;
+            }
+            setOpen(next);
+          }}
         >
-          {/* attention: glow halo + expanding ping ring, in the project's colour */}
-          {lit && (
-            <>
-              <span
-                aria-hidden
-                className="motion-safe:animate-attention-breathe pointer-events-none absolute rounded-full"
-                style={{
-                  inset: collapsed ? -10 : -16,
-                  background: `radial-gradient(circle, ${color}55 0%, ${color}22 42%, transparent 70%)`,
-                }}
-              />
-              <span
-                aria-hidden
-                className="motion-safe:animate-attention-ping pointer-events-none absolute inset-0 rounded-full border"
-                style={{ borderColor: `${color}aa` }}
-              />
-            </>
-          )}
-          {/* calm glow for projects with a running agent */}
-          {!lit && agents > 0 && (
-            <span
-              aria-hidden
-              className="animate-soft-pulse pointer-events-none absolute -inset-3 rounded-full"
-              style={{ background: `radial-gradient(circle, ${color}2a 0%, ${color}10 45%, transparent 70%)` }}
-            />
-          )}
-
-          <motion.span
-            key={popKey}
-            aria-hidden
-            className="absolute inset-0 rounded-full border bg-[#0b0d12] transition-[border-color,box-shadow] duration-300 group-hover:brightness-125"
-            initial={lit && !reduce ? { scale: 0.86 } : false}
-            animate={{ scale: lit && !reduce ? 1.05 : 1 }}
-            transition={{ type: "spring", stiffness: 520, damping: 13, mass: 0.9 }}
-            style={{
-              borderColor: lit ? color : `${ring}${dim ? "33" : "66"}`,
-              boxShadow: lit
-                ? `0 0 0 1px ${color}66, 0 0 22px -2px ${color}aa, 0 0 56px -8px ${color}77, inset 0 0 22px -6px ${color}88`
-                : `inset 0 0 18px -6px ${ring}55`,
-            }}
-          />
-
-          {/* agent progress: arc = percent of the plan, spinning arc while there's no plan yet */}
-          {agents > 0 && (
-            <svg viewBox="0 0 100 100" className={cn("pointer-events-none absolute -inset-[6px] h-[calc(100%+12px)] w-[calc(100%+12px)]", percent == null && "animate-orbit-spin")} aria-hidden>
-              <circle cx="50" cy="50" r="47" fill="none" stroke={color} strokeOpacity="0.15" strokeWidth={collapsed ? 3 : 2} />
-              <circle
-                cx="50"
-                cy="50"
-                r="47"
-                fill="none"
-                stroke={percent != null && percent >= 100 ? "#4ade80" : color}
-                strokeWidth={collapsed ? 4 : 2.75}
-                strokeLinecap="round"
-                pathLength={100}
-                strokeDasharray={percent != null ? `${Math.max(2, percent)} 100` : "22 78"}
-                transform="rotate(-90 50 50)"
-                style={{ transition: "stroke-dasharray 0.8s ease-out", filter: `drop-shadow(0 0 3px ${color})` }}
-              />
-            </svg>
-          )}
-
-          <span
-            className={cn("absolute inset-0 flex items-center justify-center font-mono tracking-wide", collapsed ? "text-[11px]" : "text-[15px]")}
-            style={{ color: dim ? "#ffffff66" : lit ? "#fff" : color, textShadow: lit ? `0 0 12px ${color}` : undefined }}
+          <PopoverTrigger
+            openOnHover
+            delay={140}
+            closeDelay={160}
+            aria-label={`${p.name}${kind ? ` — ${kind.label}` : ""}`}
+            className="group relative shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+            style={{ width: size, height: size }}
           >
-            {monogram(p.name)}
-          </span>
+            {/* attention: glow halo + expanding ping ring, in the project's colour */}
+            {lit && (
+              <>
+                <span
+                  aria-hidden
+                  className="motion-safe:animate-attention-breathe pointer-events-none absolute rounded-full"
+                  style={{
+                    inset: collapsed ? -10 : -16,
+                    background: `radial-gradient(circle, ${color}55 0%, ${color}22 42%, transparent 70%)`,
+                  }}
+                />
+                <span
+                  aria-hidden
+                  className="motion-safe:animate-attention-ping pointer-events-none absolute inset-0 rounded-full border"
+                  style={{ borderColor: `${color}aa` }}
+                />
+              </>
+            )}
+            {/* thinking pulse: breathes faster while Claude reads/searches, steady while it edits, flashes on commit */}
+            {!lit && agents > 0 && <BreathGlow color={color} current={current} inset={collapsed ? -9 : -14} />}
 
-          {agents > 0 && (
+            <motion.span
+              key={popKey}
+              aria-hidden
+              className="absolute inset-0 rounded-full border bg-[#0b0d12] transition-[border-color,box-shadow] duration-300 group-hover:brightness-125"
+              initial={lit && !reduce ? { scale: 0.86 } : false}
+              animate={{ scale: lit && !reduce ? 1.05 : 1 }}
+              transition={{
+                type: "spring",
+                stiffness: 520,
+                damping: 13,
+                mass: 0.9,
+              }}
+              style={{
+                borderColor: lit ? color : `${ring}${dim ? "33" : "66"}`,
+                boxShadow: lit
+                  ? `0 0 0 1px ${color}66, 0 0 22px -2px ${color}aa, 0 0 56px -8px ${color}77, inset 0 0 22px -6px ${color}88`
+                  : `inset 0 0 18px -6px ${ring}55`,
+              }}
+            />
+
+            {/* agent progress: arc = percent of the plan, spinning arc while there's no plan yet */}
+            {agents > 0 && (
+              <svg
+                viewBox="0 0 100 100"
+                className={cn("pointer-events-none absolute -inset-[6px] h-[calc(100%+12px)] w-[calc(100%+12px)]", percent == null && "animate-orbit-spin")}
+                aria-hidden
+              >
+                <circle cx="50" cy="50" r="47" fill="none" stroke={color} strokeOpacity="0.15" strokeWidth={collapsed ? 3 : 2} />
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="47"
+                  fill="none"
+                  stroke={percent != null && percent >= 100 ? "#4ade80" : color}
+                  strokeWidth={collapsed ? 4 : 2.75}
+                  strokeLinecap="round"
+                  pathLength={100}
+                  strokeDasharray={percent != null ? `${Math.max(2, percent)} 100` : "22 78"}
+                  transform="rotate(-90 50 50)"
+                  style={{
+                    transition: "stroke-dasharray 0.8s ease-out",
+                    filter: `drop-shadow(0 0 3px ${color})`,
+                  }}
+                />
+              </svg>
+            )}
+
             <span
-              className={cn(
-                "absolute flex items-center justify-center rounded-full border-2 border-[#07080b] font-mono font-medium text-black tabular-nums",
-                collapsed ? "-right-1 -bottom-1 size-[18px] text-[9px]" : "right-0 bottom-0 size-6 text-[10.5px]",
-              )}
-              style={{ background: color }}
-              title={`${agents} agent${agents === 1 ? "" : "s"} running`}
+              className={cn("absolute inset-0 flex items-center justify-center font-mono tracking-wide", collapsed ? "text-[11px]" : "text-[15px]")}
+              style={{
+                color: dim ? "#ffffff66" : lit ? "#fff" : color,
+                textShadow: lit ? `0 0 12px ${color}` : undefined,
+              }}
             >
-              {agents}
+              {monogram(p.name)}
             </span>
-          )}
-          {top && Icon && kind && (
-            <span
-              className={cn(
-                "absolute flex items-center justify-center rounded-full border-2 border-[#07080b] text-black",
-                collapsed ? "-top-1 -right-1 size-[18px]" : "top-0 right-0 size-6",
-              )}
-              style={{ background: kind.color, boxShadow: `0 0 12px -1px ${kind.color}` }}
-            >
-              <Icon className={collapsed ? "size-2.5" : "size-3.5"} strokeWidth={2.5} />
-            </span>
-          )}
-          {failing && !lit && (
-            <span
-              className={cn(
-                "absolute flex items-center justify-center rounded-full border-2 border-[#07080b] bg-[#fb923c] text-black",
-                collapsed ? "-top-1 -right-1 size-[18px]" : "top-0 right-0 size-6",
-              )}
-            >
-              <AlertTriangle className={collapsed ? "size-2.5" : "size-3.5"} />
-            </span>
-          )}
-        </PopoverTrigger>
-        <PopoverContent side="left" align="center" sideOffset={14} className="w-72 p-0">
-          <NodeCard item={item} onDone={() => setOpen(false)} onNavigate={onNavigate} />
-        </PopoverContent>
-      </Popover>
+
+            {agents > 0 && progress && progress.subagents.length > 0 && (
+              <Moons subagents={progress.subagents} color={color} size={size} gap={collapsed ? 8 : 11} dot={collapsed ? 4 : 5} />
+            )}
+            <FinishBurst event={finish} color={color} size={size} stroke={collapsed ? 4 : 2.75} />
+
+            {agents > 0 && (
+              <span
+                className={cn(
+                  "absolute flex items-center justify-center rounded-full border-2 border-[#07080b] font-mono font-medium text-black tabular-nums",
+                  collapsed ? "-right-1 -bottom-1 size-[18px] text-[9px]" : "right-0 bottom-0 size-6 text-[10.5px]",
+                )}
+                style={{ background: color }}
+                title={`${agents} agent${agents === 1 ? "" : "s"} running`}
+              >
+                {agents}
+              </span>
+            )}
+            {top && Icon && kind && (
+              <span
+                className={cn(
+                  "absolute flex items-center justify-center rounded-full border-2 border-[#07080b] text-black",
+                  collapsed ? "-top-1 -right-1 size-[18px]" : "top-0 right-0 size-6",
+                )}
+                style={{
+                  background: kind.color,
+                  boxShadow: `0 0 12px -1px ${kind.color}`,
+                }}
+              >
+                <Icon className={collapsed ? "size-2.5" : "size-3.5"} strokeWidth={2.5} />
+              </span>
+            )}
+            {failing && !lit && (
+              <span
+                className={cn(
+                  "absolute flex items-center justify-center rounded-full border-2 border-[#07080b] bg-[#fb923c] text-black",
+                  collapsed ? "-top-1 -right-1 size-[18px]" : "top-0 right-0 size-6",
+                )}
+              >
+                <AlertTriangle className={collapsed ? "size-2.5" : "size-3.5"} />
+              </span>
+            )}
+          </PopoverTrigger>
+          <PopoverContent side="left" align="center" sideOffset={14} className="w-72 p-0">
+            <NodeCard item={item} onDone={() => setOpen(false)} onNavigate={onNavigate} />
+          </PopoverContent>
+        </Popover>
+      </FailShake>
+
+      {trail && <ActivityTrail color={color} file={file} label={ACTIVITY_LABEL[activityKind(current)]} editing={editing} circleSize={size} gap={12} />}
 
       {!collapsed && (
         <div className="mt-2.5 flex w-full min-w-0 flex-col items-center px-2 text-center">
@@ -420,7 +483,12 @@ function RailNode({ item, collapsed, onNavigate }: { item: RailItem; collapsed: 
                 exit={{ opacity: 0, scale: 0.9 }}
                 transition={SPRING}
                 className="mt-1 inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-px font-mono text-[9.5px] leading-[15px] whitespace-nowrap"
-                style={{ color: kind.color, borderColor: `${kind.color}55`, background: `${kind.color}14`, boxShadow: `0 0 14px -4px ${kind.color}` }}
+                style={{
+                  color: kind.color,
+                  borderColor: `${kind.color}55`,
+                  background: `${kind.color}14`,
+                  boxShadow: `0 0 14px -4px ${kind.color}`,
+                }}
               >
                 {kind.label}
                 {attention.length > 1 && <span className="opacity-60">+{attention.length - 1}</span>}
@@ -433,13 +501,21 @@ function RailNode({ item, collapsed, onNavigate }: { item: RailItem; collapsed: 
                   </span>
                 ) : (
                   <>
-                    <span className="size-1.5 rounded-full" style={{ background: failing ? "#fb923c" : PROJECT_STATUS_COLOR[p.status] }} />
+                    <span
+                      className="size-1.5 rounded-full"
+                      style={{
+                        background: failing ? "#fb923c" : PROJECT_STATUS_COLOR[p.status],
+                      }}
+                    />
                     {failing && p.status === "ACTIVE" ? "failed" : p.status === "ACTIVE" ? "idle" : p.status.toLowerCase()}
                   </>
                 )}
               </motion.span>
             )}
           </AnimatePresence>
+          {agents > 0 && !lit && (
+            <TypingLine text={current ?? "Working…"} color={color} className="mt-1 max-w-full text-[9.5px] leading-[13px] text-white/45" />
+          )}
         </div>
       )}
     </div>

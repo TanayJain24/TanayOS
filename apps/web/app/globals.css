@@ -204,3 +204,152 @@ body::before {
 .xterm .xterm-viewport {
   background-color: transparent !important;
 }
+
+/* ======================================================================
+   Effects layer (ambient, micro-interactions, focus mode, boot).
+   <html data-effects="full|subtle|off"> mirrors useEffects(); <html data-focus> = focus mode;
+   <html data-booting> = the first-load boot sequence is running (other components may read it).
+   ====================================================================== */
+
+/* ---------- micro-interactions ---------- */
+@layer base {
+  :where(button, a, [role="button"], [role="tab"], summary) {
+    transition-property: color, background-color, border-color, box-shadow, opacity, scale, translate;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-duration: 160ms;
+  }
+  :where(html:not([data-effects="off"])) :where(button, [role="button"]):not(:disabled, [aria-disabled="true"], [data-disabled]):active {
+    scale: 0.975;
+    translate: 0 0.5px;
+    transition-duration: 60ms;
+  }
+  /* soft glow focus ring for keyboard focus on controls (text fields keep their own styles) */
+  :where(button, a, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [tabindex]:not(input, textarea)):focus-visible {
+    outline: 1.5px solid rgb(160 175 255 / 0.55);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgb(124 156 255 / 0.1), 0 0 18px 2px rgb(124 156 255 / 0.22);
+  }
+  :where(input, textarea, select):focus-visible {
+    transition: box-shadow 200ms ease, border-color 200ms ease;
+  }
+}
+
+/* ---------- glass (command palette, pills) ---------- */
+.glass {
+  background: linear-gradient(180deg, rgb(22 25 34 / 0.72), rgb(12 14 19 / 0.78));
+  border: 1px solid rgb(255 255 255 / 0.09);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 30px 80px -20px rgb(0 0 0 / 0.85),
+    0 0 0 1px rgb(0 0 0 / 0.4);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+}
+
+/* ---------- focus mode ---------- */
+[data-shell="sidebar"] > aside,
+[data-shell="rail"] > aside {
+  transition-property: width, opacity, translate, border-color;
+  transition-duration: 320ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-focus] [data-shell="sidebar"] > aside,
+html[data-focus] [data-shell="rail"] > aside {
+  width: 0 !important;
+  opacity: 0;
+  overflow: hidden;
+  border-color: transparent;
+  pointer-events: none;
+}
+html[data-focus] [data-shell="sidebar"] > aside { translate: -24px 0; }
+html[data-focus] [data-shell="rail"] > aside { translate: 24px 0; }
+/* the timeline ribbon (whoever renders it: mark it data-timeline or data-ribbon) */
+html[data-focus] :is([data-timeline], [data-ribbon]) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 300ms ease;
+}
+html[data-focus] [data-shell="main"] > header {
+  opacity: 0.35;
+  transition: opacity 300ms ease;
+}
+html[data-focus] [data-shell="main"] > header:hover,
+html[data-focus] [data-shell="main"] > header:focus-within {
+  opacity: 1;
+}
+
+/* ---------- boot sequence ---------- */
+@keyframes boot-shell-in {
+  from { opacity: 0; filter: blur(6px); }
+  to { opacity: 1; filter: blur(0); }
+}
+@keyframes boot-power-on {
+  0% { opacity: 0; scale: 0.6; filter: brightness(2.2) blur(3px); }
+  60% { opacity: 1; scale: 1.06; filter: brightness(1.5) blur(0); }
+  100% { opacity: 1; scale: 1; filter: none; }
+}
+html[data-booting] [data-shell="sidebar"] > aside,
+html[data-booting] [data-shell="main"] {
+  animation: boot-shell-in 520ms cubic-bezier(0.22, 1, 0.36, 1) 480ms both;
+}
+html[data-booting] aside[aria-label="Projects"] ul > li {
+  animation: boot-power-on 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: 1250ms;
+}
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(1) { animation-delay: 560ms; }
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(2) { animation-delay: 650ms; }
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(3) { animation-delay: 740ms; }
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(4) { animation-delay: 830ms; }
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(5) { animation-delay: 920ms; }
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(6) { animation-delay: 1010ms; }
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(7) { animation-delay: 1100ms; }
+html[data-booting] aside[aria-label="Projects"] ul > li:nth-child(8) { animation-delay: 1180ms; }
+
+@keyframes boot-draw {
+  from { stroke-dashoffset: var(--len); opacity: 0.2; }
+  to { stroke-dashoffset: 0; opacity: 1; }
+}
+@keyframes boot-pop {
+  0% { scale: 0; opacity: 0; }
+  70% { scale: 1.25; opacity: 1; }
+  100% { scale: 1; opacity: 1; }
+}
+@keyframes boot-orbit-in {
+  from { rotate: -140deg; opacity: 0; }
+  to { rotate: 0deg; opacity: 1; }
+}
+@keyframes boot-word {
+  from { opacity: 0; letter-spacing: 0.6em; filter: blur(4px); }
+  to { opacity: 1; letter-spacing: 0.32em; filter: blur(0); }
+}
+.boot-ring { stroke-dasharray: var(--len); animation: boot-draw 520ms cubic-bezier(0.65, 0, 0.35, 1) both; }
+.boot-core { transform-box: fill-box; transform-origin: center; animation: boot-pop 380ms cubic-bezier(0.22, 1, 0.36, 1) 260ms both; }
+.boot-sat { transform-origin: 12px 12px; animation: boot-orbit-in 560ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both; }
+.boot-word { animation: boot-word 560ms cubic-bezier(0.22, 1, 0.36, 1) 200ms both; }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-booting] [data-shell="sidebar"] > aside,
+  html[data-booting] [data-shell="main"],
+  html[data-booting] aside[aria-label="Projects"] ul > li {
+    animation: none;
+  }
+}
+
+.boot-overlay {
+  display: none;
+}
+html[data-booting] .boot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #07080b;
+  transition: opacity 360ms cubic-bezier(0.22, 1, 0.36, 1), filter 360ms ease;
+}
+html[data-booting="out"] .boot-overlay {
+  opacity: 0;
+  filter: blur(4px);
+  pointer-events: none;
+}

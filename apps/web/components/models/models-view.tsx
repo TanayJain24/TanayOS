@@ -48,7 +48,7 @@ export function ModelsView() {
               ))}
               <div className="flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11px] text-white/40">
                 <span>{usage.active_sessions} active session{usage.active_sessions === 1 ? "" : "s"}</span>
-                <span>thresholds: 60 / 80 / 95%</span>
+                <span>alerts at 80% and 90%</span>
               </div>
               <p className="rounded-lg border border-[#facc15]/15 bg-[#facc15]/[0.04] px-3 py-2 text-[12px] leading-relaxed text-white/55">
                 Anthropic doesn&apos;t publish exact plan limits. These percentages are{" "}

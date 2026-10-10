@@ -8,6 +8,7 @@ import { duration } from "@/lib/format";
 import { progressLine, progressPercent, subagentCounts } from "@/lib/progress";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
+import { TypingLine } from "@/components/effects/typing-line";
 
 const DONE = "#4ade80";
 
@@ -155,7 +156,11 @@ export function TodoList({ todos, color = "#7c9cff" }: { todos: TodoItem[]; colo
               {cur && <span className="size-1.5 animate-pulse rounded-[2px]" style={{ background: color }} />}
             </span>
             <span className={cn("min-w-0 flex-1 leading-snug", done && "line-through decoration-white/20")}>{t.content}</span>
-            {cur && <span className="font-mono text-[9.5px] tracking-wider uppercase" style={{ color }}>now</span>}
+            {cur && (
+              <span className="font-mono text-[9.5px] tracking-wider uppercase" style={{ color }}>
+                now
+              </span>
+            )}
           </li>
         );
       })}
@@ -217,7 +222,11 @@ export function AgentProgressView({
       <div className={cn("min-w-0 space-y-1.5", className)}>
         {header}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-white/55">{line}</span>
+          {active ? (
+            <TypingLine text={line} color={color} className="min-w-0 flex-1 text-[11px] text-white/55" />
+          ) : (
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-white/55">{line}</span>
+          )}
           <SubagentChips subagents={progress.subagents} />
         </div>
       </div>
@@ -234,7 +243,11 @@ export function AgentProgressView({
         </span>
       </div>
       {header}
-      <div className="mt-2 truncate font-mono text-[12px] text-white/70">{line}</div>
+      {active ? (
+        <TypingLine text={line} color={color} className="mt-2 text-[12px] text-white/70" />
+      ) : (
+        <div className="mt-2 truncate font-mono text-[12px] text-white/70">{line}</div>
+      )}
       {(progress.todos.length > 0 || progress.subagents.length > 0) && (
         <div className="mt-3.5 grid gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           {progress.todos.length > 0 ? <TodoList todos={progress.todos} color={color} /> : <div />}

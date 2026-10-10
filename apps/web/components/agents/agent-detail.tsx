@@ -17,6 +17,8 @@ import { DiffView } from "./diff-view";
 import { ShipPanel } from "@/components/projects/ship-panel";
 import { hasProgress } from "@/lib/progress";
 import { AgentProgressView } from "./agent-progress";
+import { AgentOrb } from "@/components/effects/agent-orb";
+import { monogram } from "@/components/home/project-node";
 
 export function AgentDetail({ id }: { id: string }) {
   const agent = useStore((s) => s.agents.find((a) => a.id === id));
@@ -35,7 +37,13 @@ export function AgentDetail({ id }: { id: string }) {
       <Page>
         <BackLink />
         <div className="mt-16 text-center text-sm text-white/40">
-          {mode === "connecting" ? "Loading…" : <>Agent <span className="font-mono">{id}</span> not found.</>}
+          {mode === "connecting" ? (
+            "Loading…"
+          ) : (
+            <>
+              Agent <span className="font-mono">{id}</span> not found.
+            </>
+          )}
         </div>
       </Page>
     );
@@ -71,25 +79,28 @@ export function AgentDetail({ id }: { id: string }) {
     <Page className="max-w-7xl">
       <BackLink />
       <header className="mt-4 mb-5 flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="mb-2 flex items-center gap-2">
-            <AgentStatusPill status={agent.status} />
-            {project && (
-              <Link href={`/projects/${project.id}`} className="flex items-center gap-1.5 text-xs text-white/50 hover:text-white/80">
-                <span className="size-1.5 rounded-full" style={{ background: project.color ?? "#c9c9d6" }} />
-                {project.name}
-              </Link>
-            )}
-          </div>
-          <h1 className="max-w-3xl text-lg leading-snug text-white">{agent.task || "(no task)"}</h1>
-          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-white/35">
-            <span>{agent.id}</span>
-            <span>{agent.type}</span>
-            {agent.model && <span>{agent.model}</span>}
-            {agent.git_branch && <span>⎇ {agent.git_branch}</span>}
-            {agent.process_id && <span>pid {agent.process_id}</span>}
-            <span className="tabular-nums">{duration(agent.started_at, active ? now : end)}</span>
-            {agent.exit_code !== null && <span>exit {agent.exit_code}</span>}
+        <div className="flex min-w-0 items-start gap-5">
+          <AgentOrb agent={agent} color={project?.color ?? "#7c9cff"} label={project ? monogram(project.name) : "AI"} className="mt-1.5 ml-1.5" />
+          <div className="min-w-0">
+            <div className="mb-2 flex items-center gap-2">
+              <AgentStatusPill status={agent.status} />
+              {project && (
+                <Link href={`/projects/${project.id}`} className="flex items-center gap-1.5 text-xs text-white/50 hover:text-white/80">
+                  <span className="size-1.5 rounded-full" style={{ background: project.color ?? "#c9c9d6" }} />
+                  {project.name}
+                </Link>
+              )}
+            </div>
+            <h1 className="max-w-3xl text-lg leading-snug text-white">{agent.task || "(no task)"}</h1>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-white/35">
+              <span>{agent.id}</span>
+              <span>{agent.type}</span>
+              {agent.model && <span>{agent.model}</span>}
+              {agent.git_branch && <span>⎇ {agent.git_branch}</span>}
+              {agent.process_id && <span>pid {agent.process_id}</span>}
+              <span className="tabular-nums">{duration(agent.started_at, active ? now : end)}</span>
+              {agent.exit_code !== null && <span>exit {agent.exit_code}</span>}
+            </div>
           </div>
         </div>
         <div className="flex gap-2">
@@ -142,7 +153,12 @@ export function AgentDetail({ id }: { id: string }) {
             >
               <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-2">
                 <span className="label">diff</span>
-                <button type="button" onClick={() => setDiff((d) => ({ ...d, open: false }))} className="text-white/40 hover:text-white" aria-label="Close diff">
+                <button
+                  type="button"
+                  onClick={() => setDiff((d) => ({ ...d, open: false }))}
+                  className="text-white/40 hover:text-white"
+                  aria-label="Close diff"
+                >
                   <X className="size-4" />
                 </button>
               </div>

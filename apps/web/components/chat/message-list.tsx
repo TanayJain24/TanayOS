@@ -8,7 +8,7 @@ import { useStore } from "@/lib/store";
 import { topicInfo } from "@/lib/topics";
 import type { ChatMessage } from "@/lib/types";
 import { MessageItem } from "./message-item";
-import { ThemeBadge } from "./chat-theme";
+import { FolderCover } from "./folder-cover";
 import { cn } from "@/lib/utils";
 
 /** "Moved to Racing AI · Undo · Keep here" — sits at the top of an exchange that was filed into this chat. */
@@ -23,7 +23,7 @@ function MoveChip({ replyId }: { replyId: string }) {
       <div className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-black/45 py-1 pr-1 pl-2.5 text-[11.5px] text-white/70 backdrop-blur-md">
         <CornerDownRight className="size-3 text-white/40" />
         <span className="flex items-center gap-1.5">
-          Moved to <ThemeBadge topic={topic} className="size-3" /> <span className="text-white/90">{topic.title}</span>
+          Moved to <FolderCover topic={topic} className="size-3" /> <span className="text-white/90">{topic.title}</span>
         </span>
         <span className="text-white/20">·</span>
         <button type="button" onClick={() => void undoMove(replyId)} className="rounded-full px-1.5 py-0.5 text-white/80 hover:bg-white/10 hover:text-white">

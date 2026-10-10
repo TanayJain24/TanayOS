@@ -16,7 +16,7 @@ import { useRailItems } from "@/components/shell/project-rail";
 import { useCurrentTopic } from "./topic-picker";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const SLASH = ["/projects", "/agents", "/status", "/start <project> <prompt>", "/stop <agent>", "/usage", "/models"];
+const SLASH = ["/projects", "/agents", "/status", "/start <project> <prompt>", "/stop <agent>", "/usage", "/models", "/help"];
 
 interface Pending extends ChatAttachment {
   preview: string;
@@ -312,6 +312,7 @@ export function ChatComposer({ hero, autoFocus }: { hero?: boolean; autoFocus?: 
         />
         <textarea
           ref={taRef}
+          data-composer=""
           value={text}
           autoFocus={autoFocus}
           rows={1}

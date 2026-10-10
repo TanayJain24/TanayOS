@@ -8,7 +8,9 @@ import { progressPercent } from "@/lib/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentProgressView } from "@/components/agents/agent-progress";
 import { Dot } from "@/components/common/status";
-import { UsagePill } from "./usage-pill";
+import { UsageGauge } from "@/components/mission/usage-gauge";
+import { WeatherButton } from "@/components/mission/weather";
+import { DayRibbon } from "@/components/mission/day-ribbon";
 import { ConnectionBadge } from "./connection-badge";
 import { OfflineBanner } from "./offline-banner";
 import { TaskDonePill } from "./task-done";
@@ -134,10 +136,13 @@ export function TopBar() {
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <ConnectionBadge />
-          <UsagePill />
+          <WeatherButton />
+          <UsageGauge />
         </div>
         <RailToggle />
       </div>
+      {/* today's timeline hangs just under the bar (absolute: no layout shift) */}
+      <DayRibbon />
     </header>
   );
 }

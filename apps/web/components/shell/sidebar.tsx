@@ -10,6 +10,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
+  Archive,
   ArrowRightLeft,
   Bot,
   Check,
@@ -48,7 +49,8 @@ import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { TopicPicker, useTopics } from "@/components/chat/topic-picker";
-import { ThemeBadge } from "@/components/chat/chat-theme";
+import { FolderCover } from "@/components/chat/folder-cover";
+import { useFolderPulse } from "@/components/chat/route-flight";
 import { Logo } from "./logo";
 import { useRailItems } from "./project-rail";
 
@@ -102,6 +104,7 @@ export function Sidebar() {
   return (
     <>
       <aside
+        data-sidebar-root
         className={cn(
           "sticky top-0 z-40 hidden h-dvh shrink-0 border-r border-white/[0.05] bg-[#07080b] transition-[width] duration-200 md:block",
           collapsed ? "w-[68px]" : "w-64",
@@ -323,9 +326,11 @@ function TopicFolders() {
   const active = useStore((s) => s.activeConversation);
   const [creating, setCreating] = useState(false);
   const any = folders.some((f) => f.chats.length);
+  const live = folders.filter((f) => !f.topic.archived);
+  const archived = folders.filter((f) => f.topic.archived);
   // default: the first few folders with chats (and the one holding the open chat) start open
   const defaults = useMemo(() => {
-    const open = new Set(folders.filter((f) => f.chats.length).slice(0, 3).map((f) => f.topic.id));
+    const open = new Set(folders.filter((f) => f.chats.length && !f.topic.archived).slice(0, 3).map((f) => f.topic.id));
     for (const f of folders) if (f.chats.some((c) => c.id === active)) open.add(f.topic.id);
     return open;
   }, [folders, active]);
@@ -345,10 +350,55 @@ function TopicFolders() {
       {creating && <NewTopicInput onDone={() => setCreating(false)} />}
       {!any && <p className="px-2 pt-1 pb-2 text-[11px] text-white/30">No conversations yet.</p>}
       <div className="space-y-0.5 pb-3">
-        {folders.map((f) => (
+        {live.map((f) => (
           <TopicFolder key={f.topic.id} folder={f} open={folderOpen[f.topic.id] ?? defaults.has(f.topic.id)} />
         ))}
+        {archived.length > 0 && <ArchivedGroup folders={archived} folderOpen={folderOpen} defaults={defaults} />}
       </div>
+    </div>
+  );
+}
+
+const ARCHIVED_GROUP = "__archived";
+
+/** Archived projects' folders, tucked into one group at the bottom (collapsed by default, remembered). */
+function ArchivedGroup({ folders, folderOpen, defaults }: { folders: Folder[]; folderOpen: Record<string, boolean>; defaults: Set<string> }) {
+  const holdsActive = useStore((s) => folders.some((f) => f.chats.some((c) => c.id === s.activeConversation)));
+  const open = folderOpen[ARCHIVED_GROUP] ?? false;
+  const chats = folders.reduce((n, f) => n + f.chats.length, 0);
+  return (
+    <div className="mt-2 border-t border-white/[0.05] pt-2">
+      <button
+        type="button"
+        onClick={() => setFolderOpen(ARCHIVED_GROUP, !open)}
+        aria-expanded={open}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-lg py-1.5 pr-2 pl-1.5 text-left text-[12px] text-white/40 transition-colors hover:bg-white/[0.04] hover:text-white/70",
+          holdsActive && !open && "bg-white/[0.04] text-white/60",
+        )}
+      >
+        <motion.span className="flex shrink-0" initial={false} animate={{ rotate: open ? 90 : 0 }} transition={{ type: "spring", stiffness: 600, damping: 30 }}>
+          <ChevronRight className="size-3 text-white/25" />
+        </motion.span>
+        <Archive className="size-3.5 shrink-0 text-white/35" />
+        <span className="min-w-0 flex-1 truncate">Archived</span>
+        <span className="shrink-0 font-mono text-[10px] text-white/20 tabular-nums">{chats || folders.length}</span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="overflow-hidden pl-2 opacity-70 saturate-50 transition-[filter,opacity] hover:opacity-100 hover:saturate-100"
+          >
+            {folders.map((f) => (
+              <TopicFolder key={f.topic.id} folder={f} open={folderOpen[f.topic.id] ?? defaults.has(f.topic.id)} />
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -407,6 +457,7 @@ function TopicFolder({ folder: f, open }: { folder: Folder; open: boolean }) {
   const draftHere = useStore((s) => !s.activeConversation && (s.draftTopic ?? GENERAL) === f.topic.id);
   const custom = f.topic.kind === "custom";
   const visible = showAll ? f.chats : f.chats.slice(0, FOLDER_PREVIEW);
+  const pulse = useFolderPulse(f.topic.id);
 
   if (mode === "rename")
     return (
@@ -435,19 +486,49 @@ function TopicFolder({ folder: f, open }: { folder: Folder; open: boolean }) {
   return (
     <div>
       <div
+        data-topic-folder={f.topic.id}
         className={cn(
-          "group/folder flex items-center rounded-lg transition-colors hover:bg-white/[0.04]",
+          "group/folder relative flex items-center rounded-lg transition-colors hover:bg-white/[0.04]",
           (holdsActive || draftHere) && !open && "bg-white/[0.04]",
         )}
       >
+        <AnimatePresence>
+          {pulse > 0 && (
+            // an exchange just landed here (routing animation): a ring + glow in the topic's color
+            <motion.span
+              key={pulse}
+              aria-hidden
+              className="pointer-events-none absolute inset-0 rounded-lg"
+              style={{ boxShadow: `inset 0 0 0 1px ${f.topic.color}aa, 0 0 18px -2px ${f.topic.color}88`, background: `${f.topic.color}14` }}
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: [0, 1, 0], scale: [0.96, 1.02, 1] }}
+              transition={{ duration: 0.9, ease: "easeOut" }}
+            />
+          )}
+        </AnimatePresence>
         <button
           type="button"
           onClick={() => setFolderOpen(f.topic.id, !open)}
           aria-expanded={open}
           className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-1 pl-1.5 text-left text-[12.5px] text-white/70 hover:text-white/90"
         >
-          <ChevronRight className={cn("size-3 shrink-0 text-white/30 transition-transform", open && "rotate-90")} />
-          <ThemeBadge topic={f.topic} />
+          <motion.span
+            className="flex shrink-0"
+            initial={false}
+            animate={{ rotate: open ? 90 : 0 }}
+            transition={{ type: "spring", stiffness: 600, damping: 30 }}
+          >
+            <ChevronRight className="size-3 text-white/30" />
+          </motion.span>
+          <motion.span
+            key={pulse}
+            className="flex shrink-0"
+            initial={pulse ? { scale: 1.6 } : false}
+            animate={{ scale: 1 }}
+            transition={{ type: "spring", stiffness: 500, damping: 14 }}
+          >
+            <FolderCover topic={f.topic} active={holdsActive || draftHere} />
+          </motion.span>
           <span className={cn("min-w-0 flex-1 truncate", f.topic.kind === "general" && "text-white/60")}>{f.topic.title}</span>
           {f.attention && (
             <span className="size-1.5 shrink-0 rounded-full bg-[#facc15] shadow-[0_0_6px_#facc15]" aria-label="needs you" title="Needs you" />

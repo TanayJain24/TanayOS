@@ -1,14 +1,17 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { moveConversation, sendChat } from "@/lib/actions";
 import { notifyError } from "@/lib/notify";
 import { useStore } from "@/lib/store";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ChatComposer } from "./chat-composer";
-import { ThemeBackdrop, ThemeBadge, useChatTheme } from "./chat-theme";
+import { play } from "@/lib/sound";
+import { ThemeBackdrop, useChatTheme } from "./chat-theme";
+import { FolderCover } from "./folder-cover";
+import { RouteFlightLayer } from "./route-flight";
 import { MessageList } from "./message-list";
 import { TopicPicker, useCurrentTopic } from "./topic-picker";
 
@@ -28,7 +31,7 @@ function TopicPill() {
           aria-label={`Topic: ${topic.title}. Change topic`}
           className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-black/35 py-1 pr-2 pl-1.5 text-[12px] text-white/85 backdrop-blur-md transition-colors hover:border-white/20 hover:bg-black/50"
         >
-          <ThemeBadge topic={topic} />
+          <FolderCover topic={topic} active />
           <span className="max-w-[12rem] truncate">{topic.title}</span>
           <ChevronDown className="size-3 text-white/40" />
         </PopoverTrigger>
@@ -62,13 +65,24 @@ export function ChatView() {
   const empty = useStore((s) => s.chat.length === 0 && !s.chatPending);
   const pending = useStore((s) => s.chatPending);
   const theme = useChatTheme();
+  const topic = useCurrentTopic();
+  const active = useStore((s) => s.activeConversation);
+  // Pantheon: a soft marble chime when you enter one of its chats (not on first load; sounds are opt-in)
+  const entered = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const key = active ?? `draft:${topic.id}`;
+    if (entered.current !== undefined && entered.current !== key && theme.fx === "pantheon") play("marble");
+    entered.current = key;
+  }, [active, topic.id, theme.fx]);
   return (
     <div
+      data-chat-root
       className="group/chat relative isolate flex h-[calc(100dvh-3.5rem)] min-h-[420px] flex-col"
       data-themed={theme.rich ? "" : undefined}
       style={{ "--chat-accent": theme.accent } as CSSProperties}
     >
-      <ThemeBackdrop theme={theme} />
+      <ThemeBackdrop theme={theme} topicId={topic.id} />
+      <RouteFlightLayer />
       <div className={`${COLUMN} shrink-0 pt-3`}>
         <TopicPill />
       </div>
@@ -92,7 +106,7 @@ export function ChatView() {
       ) : (
         <MessageList className="min-h-0 flex-1" innerClassName={`${COLUMN} py-6`} />
       )}
-      <div className={`${COLUMN} shrink-0 pt-2 pb-4`}>
+      <div className={`${COLUMN} shrink-0 pt-2 pb-4`} data-chat-composer>
         <ChatComposer hero autoFocus />
         <p className="mt-2 hidden text-center font-mono text-[10px] text-white/30 sm:block">
           enter to send · shift+enter newline · paste or drop images · / for commands

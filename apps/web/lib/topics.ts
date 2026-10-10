@@ -11,6 +11,8 @@ export interface TopicInfo {
   title: string;
   kind: Topic["kind"];
   color: string;
+  /** Project topic whose project is archived (Project.status === "ARCHIVED"): filed under "Archived". */
+  archived?: boolean;
 }
 
 /** Topic id of a conversation; unknown / missing → general. */
@@ -23,7 +25,7 @@ export function topicOf(c: Pick<Conversation, "topic"> | undefined | null, proje
 
 export function topicInfo(id: string | null | undefined, projects: Project[], topics: Topic[]): TopicInfo {
   const p = id ? projects.find((x) => x.id === id) : undefined;
-  if (p) return { id: p.id, title: p.name, kind: "project", color: p.color ?? "#c9c9d6" };
+  if (p) return { id: p.id, title: p.name, kind: "project", color: p.color ?? "#c9c9d6", ...(p.status === "ARCHIVED" ? { archived: true } : {}) };
   const t = id ? topics.find((x) => x.id === id && x.kind === "custom") : undefined;
   if (t) return { id: t.id, title: t.title, kind: "custom", color: t.color ?? CUSTOM_COLOR };
   return { id: GENERAL, title: "General", kind: "general", color: GENERAL_COLOR };

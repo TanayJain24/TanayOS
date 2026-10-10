@@ -7,6 +7,7 @@ import { chatTheme, type ChatTheme } from "@/lib/themes";
 import type { TopicInfo } from "@/lib/topics";
 import { cn } from "@/lib/utils";
 import { useCurrentTopic } from "./topic-picker";
+import { FxStyles, ThemeFx } from "./theme-fx";
 
 export function useThemeFor(topic: TopicInfo): ChatTheme {
   const project = useStore((s) => s.projects.find((p) => p.id === topic.id) ?? null);
@@ -19,10 +20,11 @@ export function useChatTheme(): ChatTheme {
 }
 
 /** Fills its (relative) parent behind the content; crossfades when the theme changes. */
-export function ThemeBackdrop({ theme }: { theme: ChatTheme }) {
+export function ThemeBackdrop({ theme, topicId }: { theme: ChatTheme; topicId?: string }) {
   const reduced = useReducedMotion();
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden bg-[#07080b]">
+      <FxStyles />
       <AnimatePresence initial={false}>
         <motion.div
           key={theme.key}
@@ -55,6 +57,7 @@ export function ThemeBackdrop({ theme }: { theme: ChatTheme }) {
             />
           )}
           <div className="absolute inset-0" style={{ background: theme.overlay }} />
+          <ThemeFx theme={theme} topicId={topicId ?? theme.key.split(":")[0]} />
         </motion.div>
       </AnimatePresence>
     </div>

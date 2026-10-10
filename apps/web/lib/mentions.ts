@@ -51,13 +51,21 @@ export interface MentionCandidate {
   rank: number;
 }
 
-/** Filter + sort: strong matches (prefix) before weak (substring/subsequence), then attention, recent, A–Z. */
+/** Pill shown on archived projects in the @-list (they're still mentionable, just listed last). */
+export const ARCHIVED_MENTION = { label: "Archived", color: "#71717a" } as const;
+
+const archived = (c: MentionCandidate) => c.project.status === "ARCHIVED";
+
+/** Filter + sort: active projects before archived ones; strong matches (prefix) before weak
+ *  (substring/subsequence), then attention, recent, A–Z. Archived ones carry an "Archived" label, never attention. */
 export function rankMentions(cands: MentionCandidate[], query: string, limit = 8): MentionCandidate[] {
   const scored = cands
+    .map((c) => (archived(c) ? { ...c, attention: ARCHIVED_MENTION, rank: Infinity } : c))
     .map((c) => ({ c, s: mentionScore(c.project, query) }))
     .filter((x): x is { c: MentionCandidate; s: number } => x.s !== null);
   scored.sort(
     (a, b) =>
+      Number(archived(a.c)) - Number(archived(b.c)) ||
       Number(a.s > 1) - Number(b.s > 1) ||
       a.c.rank - b.c.rank ||
       (b.c.project.last_activity ?? "").localeCompare(a.c.project.last_activity ?? "") ||

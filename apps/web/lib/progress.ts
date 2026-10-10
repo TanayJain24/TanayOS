@@ -62,7 +62,12 @@ export const verdictOf = (item: ReportItem): ReviewVerdict => item.verdict ?? (i
 /** Verdict counts over report.fixed, computed from the items (always in sync with optimistic edits). */
 export function reviewOf(r: ShipReport | null | undefined): ReviewSummary {
   const items = r?.fixed ?? [];
-  const out: ReviewSummary = { total: items.length, fixed: 0, needs_work: 0, unchecked: 0 };
+  const out: ReviewSummary = {
+    total: items.length,
+    fixed: 0,
+    needs_work: 0,
+    unchecked: 0,
+  };
   for (const it of items) out[verdictOf(it)] += 1;
   return out;
 }
@@ -85,4 +90,57 @@ export function reportCounts(r: ShipReport | null | undefined) {
 /** "3/5 verified · 1 needs work" */
 export function reviewLine(c: { fixed: number; verified: number; needsWork: number }): string {
   return `${c.verified}/${c.fixed} verified${c.needsWork ? ` · ${c.needsWork} need${c.needsWork === 1 ? "s" : ""} work` : ""}`;
+}
+
+/* ------------------------------ activity (effects) ------------------------------ */
+
+/** What Claude is doing right now, coarse-grained: drives the rail's breathing speed. */
+export type ActivityKind = "think" | "edit" | "run" | "commit" | "idle";
+
+const COMMIT_RE = /\bgit\s+commit\b|^\s*commit(?:ting)?\b/i;
+const THINK_RE = /^\s*(read|reading|search|searching|grep|glob|thinking|explor|investigat|look|trac|reproduc|audit|check|understand|web|fetch)/i;
+const EDIT_RE = /^\s*(edit|editing|writ|writing|fix|implement|add|build|refactor|creat|updat|multiedit)/i;
+
+export function isCommitActivity(current: string | null | undefined): boolean {
+  return !!current && COMMIT_RE.test(current);
+}
+
+export function activityKind(current: string | null | undefined): ActivityKind {
+  if (!current) return "idle";
+  if (isCommitActivity(current)) return "commit";
+  if (THINK_RE.test(current) || current.endsWith("…")) return "think";
+  if (EDIT_RE.test(current)) return "edit";
+  return "run";
+}
+
+const FILE_RE = /(?:^|[\s("'`])((?:[\w.@-]+\/)*[\w@-][\w.@-]*\.[a-z][a-z0-9]{0,6})(?=$|[\s)"'`:,])/gi;
+
+/** "Editing visualization/server.py" → "server.py" (the last file-looking token), else null. */
+export function fileFromActivity(text: string | null | undefined): string | null {
+  if (!text) return null;
+  let last: string | null = null;
+  for (const m of text.matchAll(FILE_RE)) {
+    const path = m[1];
+    if (/^\d+(\.\d+)+$/.test(path) || /^(e\.g|i\.e|etc)\./i.test(path)) continue;
+    last = path;
+  }
+  return last ? (last.split("/").pop() ?? last) : null;
+}
+
+const ANSI_RE = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+const TOOL_FILE_RE = /\b(Read|Edit|MultiEdit|Write|NotebookEdit)\(([^)\s]+)\)/g;
+
+/** The file in the newest Read/Edit/Write(...) line of an agent's terminal output (scans the tail only). */
+export function fileFromOutput(chunks: { chunk: string }[] | undefined): { file: string; editing: boolean } | null {
+  if (!chunks?.length) return null;
+  for (let i = chunks.length - 1, n = 0; i >= 0 && n < 40; i--, n++) {
+    let hit: RegExpMatchArray | null = null;
+    for (const m of chunks[i].chunk.replace(ANSI_RE, "").matchAll(TOOL_FILE_RE)) hit = m;
+    if (hit)
+      return {
+        file: hit[2].split("/").pop() ?? hit[2],
+        editing: hit[1] !== "Read",
+      };
+  }
+  return null;
 }

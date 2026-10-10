@@ -1,5 +1,31 @@
+import { Cpu, Globe, Sparkles, SquareTerminal, ExternalLink } from "lucide-react";
 import type { ChatMessage } from "@/lib/types";
+import { sourceOf, type Source } from "./source";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
+const GLYPH: Record<Source, { icon: typeof Cpu; color: string; label: string }> = {
+  claude: { icon: Sparkles, color: "#e8956f", label: "Claude" },
+  local: { icon: Cpu, color: "#5ce1c8", label: "Local model (Qwen via Ollama)" },
+  system: { icon: SquareTerminal, color: "#a5b8ff", label: "TanayOS (deterministic)" },
+  external: { icon: Globe, color: "#93c5fd", label: "External model" },
+  handoff: { icon: ExternalLink, color: "#d1d5db", label: "Handoff" },
+};
+
+/** Small glyph for the reply's source, shown beside the route chip. */
+export function SourceGlyph({ message: m }: { message: ChatMessage }) {
+  const g = GLYPH[sourceOf(m)];
+  const Icon = g.icon;
+  return (
+    <span
+      title={g.label}
+      aria-label={g.label}
+      className="inline-flex size-[18px] items-center justify-center rounded-md border border-white/[0.07] bg-white/[0.03]"
+      style={{ color: g.color, boxShadow: `inset 0 0 8px -4px ${g.color}` }}
+    >
+      <Icon className="size-[11px]" strokeWidth={2.2} />
+    </span>
+  );
+}
 
 export function RouteChip({ message: m }: { message: ChatMessage }) {
   if (!m.route && !m.provider) return null;

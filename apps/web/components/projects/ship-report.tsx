@@ -28,6 +28,9 @@ import { notifyError } from "@/lib/notify";
 import { reportCounts, verdictOf } from "@/lib/progress";
 import type { Project, ReportItem, ReviewVerdict, SendBackResult, ShipLink, ShipReport, ShipState } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useEffects } from "@/lib/effects";
+import { play } from "@/lib/sound";
+import { useBurst } from "@/components/chat/burst";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -351,28 +354,45 @@ function VerdictToggle({
   onClick,
   label,
   children,
+  burst: burstColor,
+  sound,
 }: {
   active: boolean;
   color: string;
   onClick: () => void;
   label: string;
   children: React.ReactNode;
+  /** Particle color when it turns on. */
+  burst?: string;
+  sound?: "pop" | "thud";
 }) {
+  const [burst, fire] = useBurst();
+  const fx = useEffects();
   return (
-    <button
+    <motion.button
       type="button"
       aria-pressed={active}
       aria-label={label}
       title={active ? `${label} — click again to clear` : label}
-      onClick={onClick}
+      onClick={() => {
+        if (!active) {
+          fire(burstColor ?? color);
+          if (sound) play(sound);
+        }
+        onClick();
+      }}
+      whileTap={fx.on ? { scale: 0.82 } : undefined}
+      animate={fx.on && active ? { scale: [1, 1.18, 1] } : { scale: 1 }}
+      transition={{ duration: 0.32, ease: "easeOut" }}
       className={cn(
-        "inline-flex h-6 min-w-7 items-center justify-center gap-1 rounded-md border px-1.5 font-mono text-[10.5px] whitespace-nowrap transition-colors",
+        "relative inline-flex h-6 min-w-7 items-center justify-center gap-1 rounded-md border px-1.5 font-mono text-[10.5px] whitespace-nowrap transition-colors",
         active ? "font-medium text-black" : "border-white/10 text-white/55 hover:border-white/25 hover:text-white/85",
       )}
       style={active ? { background: color, borderColor: color, boxShadow: `0 0 10px -3px ${color}` } : undefined}
     >
       {children}
-    </button>
+      {burst}
+    </motion.button>
   );
 }
 
@@ -467,10 +487,10 @@ function VerifyRow({
           )}
         </span>
         <span className="flex shrink-0 items-center gap-1">
-          <VerdictToggle active={done} color={GREEN} label="Fixed" onClick={() => onVerdict(done ? "unchecked" : "fixed")}>
+          <VerdictToggle active={done} color={GREEN} burst={GREEN} sound="pop" label="Fixed" onClick={() => onVerdict(done ? "unchecked" : "fixed")}>
             <Check className="size-3" strokeWidth={2.5} />
           </VerdictToggle>
-          <VerdictToggle active={bad} color={NEEDS_WORK} label="Needs work" onClick={() => onVerdict(bad ? "unchecked" : "needs_work")}>
+          <VerdictToggle active={bad} color={NEEDS_WORK} burst="#f87171" sound="thud" label="Needs work" onClick={() => onVerdict(bad ? "unchecked" : "needs_work")}>
             <X className="size-3" strokeWidth={2.5} />
           </VerdictToggle>
         </span>

@@ -60,9 +60,9 @@ export const LEVEL_STYLE: Record<UsageLevel, { color: string; label: string }> =
 };
 
 export function levelFor(percent: number): UsageLevel {
-  if (percent >= 95) return "critical";
+  // matches the backend alerts: 80% and 90% only
+  if (percent >= 90) return "critical";
   if (percent >= 80) return "high";
-  if (percent >= 60) return "warn";
   return "ok";
 }
 

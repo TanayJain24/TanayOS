@@ -9,6 +9,9 @@ import { useNow } from "@/lib/use-now";
 import { hasProgress } from "@/lib/progress";
 import { AgentStatusPill } from "@/components/common/status";
 import { AgentProgressView } from "./agent-progress";
+import { FailShake, useAgentFinish } from "@/components/effects/finish-burst";
+import { useEffects } from "@/lib/effects";
+import { motion } from "framer-motion";
 
 export function AgentRow({ agent: a, project, showProject = true }: { agent: Agent; project?: Project; showProject?: boolean }) {
   const now = useNow();
@@ -17,6 +20,24 @@ export function AgentRow({ agent: a, project, showProject = true }: { agent: Age
   const end = a.finished_at ? new Date(a.finished_at).getTime() : now;
   const showProgress = active && hasProgress(a.progress);
   const color = project?.color ?? storeColor ?? "#7c9cff";
+  const finish = useAgentFinish({ agentId: a.id });
+  const fx = useEffects();
+  // finish moment: a soft sweep of light across the row in the project colour (red on failure) + shake
+  const glow =
+    finish && fx.on ? (
+      <motion.span
+        key={finish.key}
+        aria-hidden
+        className="pointer-events-none absolute inset-0 rounded-lg"
+        style={{
+          background: `linear-gradient(90deg, transparent, ${finish.kind === "done" ? color : "#f87171"}33 40%, transparent 80%)`,
+          boxShadow: `inset 0 0 0 1px ${finish.kind === "done" ? color : "#f87171"}55`,
+        }}
+        initial={{ opacity: 0, x: "-30%" }}
+        animate={{ opacity: [0, 1, 0], x: ["-30%", "0%", "30%"] }}
+        transition={{ duration: 1.2, ease: "easeOut" }}
+      />
+    ) : null;
   const row = (
     <Link
       href={`/agents/${a.id}`}
@@ -52,9 +73,16 @@ export function AgentRow({ agent: a, project, showProject = true }: { agent: Age
       <ChevronRight className="size-4 text-white/20 transition-transform group-hover:translate-x-0.5 group-hover:text-white/50" />
     </Link>
   );
-  if (!showProgress) return row;
+  if (!showProgress)
+    return (
+      <FailShake event={finish} className="relative overflow-hidden rounded-lg">
+        {glow}
+        {row}
+      </FailShake>
+    );
   return (
-    <div className="rounded-lg border border-transparent transition-colors hover:border-white/[0.06] hover:bg-white/[0.03]">
+    <div className="relative overflow-hidden rounded-lg border border-transparent transition-colors hover:border-white/[0.06] hover:bg-white/[0.03]">
+      {glow}
       {row}
       <AgentProgressView progress={a.progress!} color={color} className="px-3 pb-2.5" />
     </div>

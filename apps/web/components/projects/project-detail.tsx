@@ -2,14 +2,15 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Copy, ExternalLink, FileDiff, FolderGit2, GitBranch, GitCommitHorizontal, Play } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, Copy, ExternalLink, FileDiff, FolderGit2, GitBranch, GitCommitHorizontal, MoreHorizontal, Play } from "lucide-react";
 import { toast } from "sonner";
-import { loadProjectDetail } from "@/lib/actions";
+import { archiveProject, loadProjectDetail, unarchiveProject } from "@/lib/actions";
 import { relTime } from "@/lib/format";
 import { isAgentActive, useStore } from "@/lib/store";
-import type { TanayEvent } from "@/lib/types";
+import type { Project, TanayEvent } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Empty, Page, Section } from "@/components/common/page";
 import { ProjectStatusPill } from "@/components/common/status";
 import { EventFeed } from "@/components/common/event-feed";
@@ -77,6 +78,7 @@ export function ProjectDetail({ id }: { id: string }) {
   return (
     <Page>
       <Back />
+      {project.status === "ARCHIVED" && <ArchivedBanner project={project} />}
       <header className="mt-4 mb-8 flex flex-wrap items-end justify-between gap-4">
         <div className="flex items-center gap-4">
           <div
@@ -105,6 +107,7 @@ export function ProjectDetail({ id }: { id: string }) {
           <Button variant="outline" size="sm" onClick={() => void copyPath()}>
             <Copy /> Open repository
           </Button>
+          <ProjectMenu project={project} />
         </div>
       </header>
 
@@ -179,6 +182,99 @@ export function ProjectDetail({ id }: { id: string }) {
 
       <StartAgentDialog open={startOpen} onOpenChange={setStartOpen} projectId={project.id} />
     </Page>
+  );
+}
+
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+async function doUnarchive(p: Project) {
+  try {
+    await unarchiveProject(p.id);
+    toast.success(`${p.name} unarchived`);
+  } catch (err) {
+    toast.error(`Couldn't unarchive ${p.name}`, { description: errText(err) });
+  }
+}
+
+function ArchivedBanner({ project }: { project: Project }) {
+  return (
+    <div className="mt-4 flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs text-white/55">
+      <Archive className="size-3.5 shrink-0 text-white/40" />
+      <span>Archived</span>
+      <span className="text-white/25">·</span>
+      <button type="button" onClick={() => void doUnarchive(project)} className="text-white/80 underline-offset-2 hover:text-white hover:underline">
+        Unarchive
+      </button>
+      <span className="ml-auto hidden text-white/30 sm:inline">Hidden from the rail and the constellation.</span>
+    </div>
+  );
+}
+
+/** ⋯ menu next to the header actions: Archive (with a small confirm) / Unarchive. */
+function ProjectMenu({ project }: { project: Project }) {
+  const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const archived = project.status === "ARCHIVED";
+  const archive = async () => {
+    setOpen(false);
+    try {
+      await archiveProject(project.id);
+      toast.success(`${project.name} archived`, {
+        description: "Unarchive anytime from Projects.",
+        action: { label: "Undo", onClick: () => void doUnarchive(project) },
+      });
+    } catch (err) {
+      toast.error(`Couldn't archive ${project.name}`, { description: errText(err) });
+    }
+  };
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (!o) setConfirming(false);
+      }}
+    >
+      <PopoverTrigger render={<Button variant="outline" size="icon-sm" aria-label="More project actions" />}>
+        <MoreHorizontal />
+      </PopoverTrigger>
+      <PopoverContent side="bottom" align="end" className="w-64 p-1.5">
+        {archived ? (
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              void doUnarchive(project);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-white/75 hover:bg-white/[0.06] hover:text-white"
+          >
+            <ArchiveRestore className="size-3.5" /> Unarchive project
+          </button>
+        ) : confirming ? (
+          <div className="p-1.5">
+            <p className="text-xs leading-relaxed text-white/60">
+              It&apos;ll be hidden from the rail; chats and files are kept. Unarchive anytime from Projects.
+            </p>
+            <div className="mt-2.5 flex justify-end gap-1.5">
+              <Button variant="ghost" size="sm" onClick={() => setConfirming(false)}>
+                Cancel
+              </Button>
+              <Button size="sm" onClick={() => void archive()}>
+                <Archive /> Archive
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirming(true)}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-white/75 hover:bg-white/[0.06] hover:text-white"
+          >
+            <Archive className="size-3.5" /> Archive project
+          </button>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 

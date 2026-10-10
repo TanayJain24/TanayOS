@@ -2,8 +2,8 @@
 
 A local-first personal AI command center: one local website, one chat, every project and AI agent visible from one place.
 
-- **Claude Code is the coding workforce.** Coding requests launch `claude` in an isolated git worktree; output streams live into the UI.
-- **The local model (Qwen3 8B via Ollama) is the router.** It classifies intent and picks the project/skills. It never edits code.
+- **Claude Code is the coding workforce.** Coding requests launch `claude` directly in your project folder, on the branch you have checked out (the same folder you use in VS Code); output streams live into the UI.
+- **The local model (`qwen3:4b-instruct` via Ollama) is the router.** It classifies intent and picks the project/skills. It never edits code.
 - **Facts come from code, not LLMs.** "What's running?" or "how much Claude have I used?" are answered from system state.
 - Everything binds to `127.0.0.1`. Nothing is exposed to the network.
 
@@ -12,7 +12,7 @@ A local-first personal AI command center: one local website, one chat, every pro
 ```bash
 # one-time
 brew install ollama && brew services start ollama
-ollama pull qwen3:8b
+ollama pull qwen3:4b-instruct
 ollama pull qwen2.5vl:7b        # optional: local vision fallback for homework photos
 scripts/setup.sh
 
@@ -52,7 +52,7 @@ Mock/demo data is opt-in only: open the UI with `?mock=1` (remembered for that t
 
 | You say | Goes to |
 |---|---|
-| "Fix the login bug in Pantheon" | Claude Code agent in a new worktree of Pantheon |
+| "Fix the login bug in Pantheon" | Claude Code agent working in your Pantheon folder (asks before any push) |
 | "What's running?" / "What's blocked?" | System state (no LLM) |
 | "How much Claude have I used?" | Usage monitor reading `~/.claude/projects/**/*.jsonl` |
 | "What's the derivative of x² sin x?" | Gemini API → local Qwen |
@@ -63,13 +63,15 @@ Slash commands: `/projects /agents /status [project] /usage /models /start <proj
 
 ## Claude usage warnings
 
-The usage monitor totals tokens over a rolling 5h window and a rolling 7-day window and warns at 60/80/95% (UI toast + macOS notification).
+The usage monitor totals tokens over a rolling 5h window and a rolling 7-day window and warns once at 80% and once at 90% (UI toast + macOS notification), re-arming only after usage drops below 75%.
 Limits are set in `.env` (`CLAUDE_LIMIT_5H_TOKENS`, `CLAUDE_LIMIT_7D_TOKENS`). They are **self-calibrated estimates**: Anthropic doesn't publish exact plan limits.
 If you hit a real rate limit, set the limit to the number shown at that moment.
 
 ## Agent safety
 
-- Every agent gets its own worktree at `<repo-parent>/<repo>-tanayos-wt/<id>` on branch `tanayos/<id>-<slug>`. Two agents never share a directory.
+- Agents work in place in the project folder: no new branches, no extra folders, nothing named TanayOS in your repos.
+- One Claude session per folder: extra requests queue, and if you already have a Claude session open there (VS Code, terminal), TanayOS refuses to start.
+- Pushes only happen when you click Push (Pantheon: staging first, main only after you verify staging).
 - `--permission-mode acceptEdits` plus an allowlist of tools: edits, tests, builds, and local git commit. No push, no `--dangerously-skip-permissions`.
 - Spawned agents use `--strict-mcp-config`, so your personal MCP connectors aren't loaded.
 - Worktrees are never auto-deleted.
@@ -80,7 +82,7 @@ If you hit a real rate limit, set the limit to the number shown at that moment.
 apps/web/                 Next.js UI (project orbit, chat, live terminal, models, tasks)
 services/orchestrator/    FastAPI + SQLite + event bus + WebSocket (the only server)
 services/model-router/    Ollama/Gemini providers, hybrid rules+LLM router, answer chain
-services/agent-manager/   Claude Code launcher (PTY, worktrees, streaming) + usage monitor
+services/agent-manager/   Claude Code launcher (PTY, in-place runs, progress, streaming) + usage monitor
 packages/py-core/         Shared Pydantic models + interfaces
 packages/types/           TypeScript mirror of the models
 projects/*.yaml           One config per project (path, aliases, commands, skills)

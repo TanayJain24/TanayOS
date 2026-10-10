@@ -92,7 +92,8 @@ export function chatConfirmations(chat: ChatMessage[], projects: Project[]): Rec
   return out;
 }
 
-/** The project's attention: the server's list when it sent one, else derived locally. Minus local dismissals. */
+/** The project's attention: the server's list when it sent one, else derived locally. Minus local dismissals.
+ *  Archived projects never ask for attention. */
 export function projectAttention(
   project: Project,
   ship: ShipState | undefined,
@@ -101,6 +102,7 @@ export function projectAttention(
   /** Mock mode: the conversation a run was started from (where its question lives). */
   convOf?: (ship: ShipState) => string | null,
 ): ProjectAttention[] {
+  if (project.status === "ARCHIVED") return [];
   let list: ProjectAttention[];
   if (Array.isArray(project.attention)) list = project.attention;
   else {
