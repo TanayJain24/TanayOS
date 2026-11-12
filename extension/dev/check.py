@@ -36,8 +36,11 @@ def main() -> int:
             errors.append(f"missing file: {ref}")
     if m.get("manifest_version") != 3:
         errors.append("manifest_version must be 3")
-    if set(m.get("permissions", [])) - {"sidePanel", "tabs", "storage"}:
+    if set(m.get("permissions", [])) - {"sidePanel", "tabs", "storage", "activeTab", "scripting", "contextMenus"}:
         errors.append(f"unexpected permissions: {m['permissions']}")
+    # Other sites are never granted up front: only optional (asked per site, for "Send paper to TanayOS").
+    if set(m.get("host_permissions", [])) - {"http://127.0.0.1:4200/*", "http://localhost:4200/*"}:
+        errors.append(f"unexpected host_permissions: {m['host_permissions']}")
     for js in ROOT.rglob("*.js"):
         src = js.read_text()
         if re.search(r"\beval\(|new Function\(", src):

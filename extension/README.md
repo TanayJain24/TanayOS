@@ -36,6 +36,9 @@ bridge script is replaced.
 | host `127.0.0.1:4200`, `localhost:4200` | Talks to the local TanayOS API and WebSocket. Nothing else is contacted. |
 | content script on `127.0.0.1:4100`, `localhost:4100` only | The TanayOS web UI bridge for "Verify on staging". It never runs on project sites. |
 | content script on `https://www.gradescope.com/*` only | Gradescope deadline sync (see below). Reads your assignment list on Gradescope pages you open yourself. It never runs on any other site. |
+| `contextMenus` | The right-click item **Send this paper to TanayOS** / **Send linked paper to TanayOS**. |
+| `activeTab` + `scripting` | When you click that menu item, Chrome lets the extension into **that one tab** so it can download the paper's PDF there. Nothing runs on a page unless you ask. |
+| optional: any `http(s)` site, asked **per site** | The side panel's **Send this paper** button asks once per site (“Allow on openreview.net?”). Never granted up front; remove sites in the extension's details page. |
 
 There is no remote code, no analytics and no CDN. The CSP limits `connect-src` to the local TanayOS API.
 
@@ -73,6 +76,22 @@ still opened and pinned to the project, its badge shows `•`, and the web UI re
 
 The panel is window-level (`side_panel.default_path`) instead of per-tab `setOptions({tabId})`. A tab-specific panel
 closes when you switch tabs; the global panel stays open and re-matches each tab.
+
+## Send a paper to TanayOS
+
+For papers TanayOS can't download itself (OpenReview, journal sites, anything behind a login or a bot check):
+
+- **Right-click** on the paper's page, on its PDF, or on a “PDF” link → **Send this paper to TanayOS** (or
+  **Send linked paper to TanayOS**). TanayOS opens on the paper while Gemini summarizes it.
+- Or open the side panel on that tab → **Send this paper to TanayOS** (first time on a site, Chrome asks for that site).
+
+The toolbar badge shows **…** while sending, **✓** when TanayOS has it, **!** with the reason in the tooltip if it failed.
+
+How: `lib/papers.js` runs a small script **in that tab** that fetches the PDF same-origin with your normal session
+(arXiv / OpenReview pages map to their PDF link; other publishers via the `citation_pdf_url` meta tag; otherwise the
+page itself if it's a PDF), then uploads the bytes to `POST /api/integrations/papers/upload?url=<page>&filename=…` on
+127.0.0.1:4200. If Chrome won't let it script the tab (some built-in viewers) and you've allowed that site, the service
+worker downloads it instead (still your browser and cookies). PDFs over 19 MB are refused (Gemini's inline limit).
 
 ## Gradescope deadline sync
 

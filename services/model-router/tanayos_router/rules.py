@@ -1,5 +1,5 @@
 """Deterministic routing rules. Fast, no LLM. Returns a RouterDecision with a confidence; the
-hybrid router only trusts it when confidence >= 0.8, otherwise it asks the local model."""
+hybrid router only trusts it when confidence >= 0.8, otherwise it asks Gemini (then local fallback)."""
 from __future__ import annotations
 
 import re
@@ -133,7 +133,7 @@ _CODING_VERBS = (
 )
 _CODING_IMPERATIVE = re.compile(
     rf"^(?:{_CODING_VERBS})\b"
-    r"|^(?:start|spin up|launch|kick off|fire up)\s+(?:an?\s+|a\s+new\s+)?(?:claude(?:\s+code)?|agent|coding\s+agent)\b",
+    r"|^(?:start|spin up|launch|kick off|fire up)\s+(?:an?\s+|a\s+new\s+)?(?:codex|agent|coding\s+agent)\b",
     re.IGNORECASE,
 )
 
@@ -226,22 +226,22 @@ _SYSTEM = _c(
     r"\bstatus\s+(of|on|for)\b", r"^status\??$", r"\bwhat'?s\s+the\s+status\b",
     r"\bwhat'?s\s+(going\s+on|happening|left)\b", r"\bwhat\s+are\s+(my\s+|the\s+)?agents\s+doing\b",
     r"\bhow\s+are\s+(my\s+|the\s+)?agents\b",
-    # agent / Claude activity: "what did claude do today", "what has claude been doing"
-    r"\bwhat\s+(did|has|have|is|are|was|were)\s+(claude(\s+code)?|the\s+agents?|my\s+agents?|agents?|the\s+agent)\s+(been\s+)?"
+    # coding-agent activity: "what did codex do today", "what have the agents been doing"
+    r"\bwhat\s+(did|has|have|is|are|was|were)\s+(codex|the\s+agents?|my\s+agents?|coding\s+agents?|agents?|the\s+agent)\s+(been\s+)?"
     r"(do|doing|done|did|work(ing|ed)?\s+on|up\s+to|change[ds]?|finish(ed)?|build|built|accomplish(ed)?)\b",
-    r"\b(is|are)\s+(claude(\s+code)?|the\s+agents?|my\s+agents?|any\s+agents?)\s+(still\s+)?(working|running|busy|done|finished|stuck)\b",
-    r"\b(agent|claude)\s+(activity|progress|history|summary)\b", r"\bany\s+agents?\b",
+    r"\b(is|are)\s+(codex|the\s+agents?|my\s+agents?|any\s+agents?)\s+(still\s+)?(working|running|busy|done|finished|stuck)\b",
+    r"\b(agent|codex)\s+(activity|progress|history|summary)\b", r"\bany\s+agents?\b",
 )
 
 _USAGE_STRONG = _c(
-    r"\bhow\s+much\s+(claude|gemini|of\s+my\s+(claude|quota|limit|usage|tokens))\b",
-    r"\b(claude|gemini|model|token|api)\s+usage\b",
+    r"\bhow\s+much\s+(codex|gemini|of\s+my\s+(model|quota|limit|usage|tokens))\b",
+    r"\b(codex|gemini|model|token|api)\s+usage\b",
     r"\busage\s+(today|this\s+week|so\s+far|left|stats?|summary|limits?)\b",
     r"\bmy\s+usage\b",
     r"\b(how\s+many|how\s+much)\s+tokens?\b",
     r"\btokens?\s+(have\s+i|did\s+i|i'?ve|used|left|remaining|spent)\b",
-    r"\b(close\s+to|near|hit|hitting|reach(ed)?)\s+(my\s+|the\s+)?(claude\s+)?(rate\s+)?(limit|quota|cap)\b",
-    r"\b(claude|gemini)\s+(limit|limits|quota|rate\s+limit)\b",
+    r"\b(close\s+to|near|hit|hitting|reach(ed)?)\s+(my\s+|the\s+)?(model\s+)?(rate\s+)?(limit|quota|cap)\b",
+    r"\b(codex|gemini|model)\s+(limit|limits|quota|rate\s+limit)\b",
     r"\b(limit|quota)s?\s+(left|remaining)\b",
     r"\bhow\s+much\s+(have\s+i|did\s+i)\s+(used?|spen[dt])\b",
 )
@@ -254,7 +254,7 @@ _COMMAND = _c(
 )
 
 # "pantheon localhost isn't working, refresh it" / "start the site" / "restart the dev server":
-# a dev-server action TanayOS does itself, not a coding task for Claude.
+# a dev-server action TanayOS does itself, not a coding-agent task.
 _SITE = r"(localhost|local\s*host|site|website|web\s*app|dev\s*server|devserver|server)"
 _SITE_ACTION = _c(
     rf"\b{_SITE}\b.*\b(is\s*n'?t|isnt|not|won'?t|doesn'?t|stopped|down|dead|broken|expired|timed?\s*out)\b.*\b(work|working|load|loading|up|running|respond|responding|open|opening)?",
@@ -317,7 +317,7 @@ def make_decision(
     pid = project.id if project else None
     if intent == "coding_task":
         d = RouterDecision(
-            project=pid, intent="coding_task", requires_coding_agent=True, agent="claude_code",
+            project=pid, intent="coding_task", requires_coding_agent=True, agent="codex",
             risk=Risk.MEDIUM, tools=list(CODING_TOOLS), skills=list(project.skills) if project else [],
             task_title=task_title or clean_title(message, project),
         )
@@ -348,7 +348,7 @@ def clean_title(message: str, project: ProjectConfig | None = None, max_len: int
         any_term = "|".join(_term_body(x) for x in _terms(project))
         # "start an agent on pantheon to fix X" -> "fix X"
         t = re.sub(
-            rf"^(?:start|spin up|launch|kick off|fire up)\s+(?:an?\s+|a\s+new\s+)?(?:claude(?:\s+code)?|coding\s+agent|agent)"
+            rf"^(?:start|spin up|launch|kick off|fire up)\s+(?:an?\s+|a\s+new\s+)?(?:codex|coding\s+agent|agent)"
             rf"(?:\s+(?:on|for|in)\s+(?:the\s+)?(?:{any_term}))?\s+(?:to\s+)?",
             "", t, flags=re.IGNORECASE)
         # drop a trailing "in Pantheon" / "for the evo simulator repo" (only at the end of a clause)
@@ -399,7 +399,7 @@ def apply_rules(
         return dec("image_question", 0.95, "image attached")
 
     # dev-server actions on a project ("pantheon localhost isn't working, refresh it") are handled by
-    # TanayOS directly (ensure/restart the dev server), never by a Claude session.
+    # TanayOS directly (ensure/restart the dev server), never by a coding session.
     if project is not None and is_site_action(low):
         return dec("command", 0.9, f"start/refresh {project.name}'s local site")
 
@@ -410,7 +410,7 @@ def apply_rules(
     # 3. state questions (skip when the message is an imperative coding request)
     if not imperative_coding and not ui_change:
         if _any(_USAGE_STRONG, low) or _USAGE_WEAK.match(low):
-            return dec("usage_query", 0.9, "asks about Claude/model usage or limits")
+            return dec("usage_query", 0.9, "asks about model usage or limits")
         if _any(_SYSTEM, low):
             return dec("system_query", 0.9, "asks about running agents / tasks / project state")
 
@@ -444,10 +444,10 @@ def apply_rules(
     if _any(_MATHY, low):
         return dec("general_question", 0.85, "math / homework question", no_project=True)
     if sticky and current_project is not None:
-        # about the project or a general question? The local model decides (it gets the current-chat hint).
+        # about the project or a general question? Gemini decides (it gets the current-chat hint).
         return dec("simple_question", 0.6, f"question in the {current_project.name} chat")
     if _QUESTION_START.search(low) or raw.endswith("?"):
-        return dec("general_question", 0.7, "general question", no_project=True)
+        return dec("general_question", 0.85, "general question", no_project=True)
     return dec("general_question", 0.4, "unclear", no_project=True)
 
 
@@ -493,7 +493,7 @@ _ACTION = (
     r"(?:go\s+ahead|go\s+for\s+it|do\s+it|do\s+that|do\s+this|just\s+do\s+it|let'?s\s+do\s+it|lets\s+go|let'?s\s+go|"
     r"(?:implement|build|code|make|ship|start|fix|apply|run|execute|launch|finish)\s+(?:it|that|this|them|those|the\s+plan|that\s+plan)"
     r"(?:\s+(?:up|now|then|please|pls))?|code\s+it\s+up|figure\s+it\s+out|make\s+it\s+happen|"
-    r"sounds\s+good|that\s+works|send\s+it|proceed|start\s+(?:the\s+)?(?:agent|claude|coding))"
+    r"sounds\s+good|that\s+works|send\s+it|proceed|start\s+(?:the\s+)?(?:agent|codex|coding))"
 )
 _NO_PLAN = r"(?:i\s+)?(?:don'?t|do\s+not|dont)\s+need\s+(?:a\s+|the\s+|any\s+)?plan|no\s+plan|skip\s+the\s+plan|without\s+a\s+plan"
 _FILLER = r"(?:idk|i\s+don'?t\s+know|dunno|just|then|now|and|so|please|pls|plz|ok|okay|yes|yeah|man|bro|lol|already|first)"
@@ -648,8 +648,8 @@ _CLASS_CODE_NOUNS = re.compile(
 _CLASS_CODING_VERBS = re.compile(
     r"^(?:write|implement|code|debug|fix|run|finish|complete|refactor|create|generate|make|build|set\s*up|"
     r"organi[sz]e|clean\s*up|add|update|change|edit|modify|convert|port|test|plot|train|optimi[sz]e|delete|remove|rename|"
-    r"move|start\s+claude|"
-    r"start\s+(?:an?\s+)?agent|open\s+claude)\b",
+    r"move|start\s+codex|"
+    r"start\s+(?:an?\s+)?agent|open\s+codex)\b",
     re.IGNORECASE)
 
 

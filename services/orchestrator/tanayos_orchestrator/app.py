@@ -129,7 +129,8 @@ async def health(request: Request) -> dict[str, Any]:
         "ok": True,
         "ollama": await _ollama_up(s.ollama_host),
         "gemini": bool(s.gemini_api_key),
-        "claude_cli": shutil.which(s.claude_bin) is not None,
+        "claude_enabled": s.claude_enabled,
+        "claude_cli": s.claude_enabled and shutil.which(s.claude_bin) is not None,
         "components": orch.components,  # which real components loaded: module name or "fallback"
         "component_details": orch.component_details,
         "db": str(s.db_path),

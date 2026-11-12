@@ -22,7 +22,9 @@ def test_live_llm_routing(projects):
     s = _live_settings()
     if s is None:
         pytest.skip("Ollama not running or local model not pulled")
-    router = build_router(s)
+    # This is intentionally the legacy injected-provider test. Production build_router(s)
+    # constructs Gemini; keeping this explicit prevents a live test from consuming cloud quota.
+    router = build_router(s, provider=OllamaProvider(s))
     for msg in ["the sim's car physics feel off at high speed", "who painted the mona lisa"]:
         t0 = time.perf_counter()
         d = run(router.route(msg, projects))

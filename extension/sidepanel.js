@@ -1,6 +1,7 @@
 // TanayOS Verify — side panel. Shows the ship report for the project the active tab belongs to,
 // lets the user mark each fix ✓ Fixed / ✗ Needs work, and sends the ✗ items back to Claude.
 import { api, UI, WS_URL, shipFromEvent, verdictOf, reviewOf, projectUiUrl, pageOrigin, originAndPath } from "./lib/api.js";
+import { looksLikePaper, pdfCandidates, sendable } from "./lib/papers.js";
 
 const params = new URLSearchParams(location.search);
 const MOCK = params.get("mock");
@@ -123,6 +124,7 @@ const S = {
   sendNote: "",
   sending: false,
   sendResult: null, // {kind: ok|err, text}
+  paper: null, // "Send paper to TanayOS" for the current tab: {tabId, url, state: sending|ok|err, text, paperId}
   conn: "connecting",
 };
 const colors = new Map();
@@ -231,7 +233,7 @@ function view() {
     case "offline":
       return [offlineView()];
     case "nomatch":
-      return [noMatchView()];
+      return [paperCard(), noMatchView()].filter(Boolean);
     default:
       return projectView();
   }
@@ -265,6 +267,86 @@ function offlineView() {
     ],
     actions: h("button", { class: "btn btn-ghost", onclick: () => rematch(true) }, "Retry now"),
   });
+}
+
+// ------------------------------------------------------------------ send paper to TanayOS
+
+function paperCard() {
+  const tab = S.tab;
+  if (!hasChrome || !tab || !tab.url || !sendable(tab.url)) return null;
+  const st = S.paper && S.paper.tabId === tab.id && S.paper.url === tab.url ? S.paper : null;
+  const likely = looksLikePaper(tab.url);
+  return h(
+    "section",
+    { class: "paper-card" + (likely ? " paper-likely" : "") },
+    h("div", { class: "paper-head" }, h("span", { class: "paper-icon" }, "📄"), h("strong", null, likely ? "Reading a paper?" : "Is this a paper?")),
+    h(
+      "p",
+      { class: "muted small" },
+      "TanayOS downloads the PDF through this tab — your own browser and login — then summarizes it and adds it to your library.",
+    ),
+    st && st.state === "ok"
+      ? h(
+          "div",
+          { class: "paper-result ok" },
+          st.text,
+          " ",
+          h("a", { href: `${UI}/papers?id=${encodeURIComponent(st.paperId)}`, target: "_blank" }, "Open in TanayOS →"),
+        )
+      : st && st.state === "err"
+        ? h("div", { class: "paper-result err" }, st.text)
+        : null,
+    h(
+      "button",
+      { class: likely ? "btn btn-primary" : "btn btn-ghost", disabled: !!(st && st.state === "sending"), onclick: () => sendThisPaper(tab) },
+      st && st.state === "sending" ? "Sending…" : st && st.state === "ok" ? "Send again" : "Send this paper to TanayOS",
+    ),
+  );
+}
+
+const RELOAD_HINT = "Chrome is still using the old version of the extension. Open chrome://extensions and click the reload ⟳ icon on TanayOS, then try again.";
+
+async function sendThisPaper(tab) {
+  if (!(chrome.runtime.getManifest().optional_host_permissions || []).length) {
+    S.paper = { tabId: tab.id, url: tab.url, state: "err", text: RELOAD_HINT };
+    render();
+    return;
+  }
+  // Ask for this site (and where its PDF lives) right away, while the click still counts as a user gesture.
+  const origins = [...new Set([tab.url, ...pdfCandidates(tab.url)].map(pageOrigin).filter(Boolean))].map((o) => `${o}/*`);
+  let granted = false;
+  try {
+    granted = await chrome.permissions.request({ origins });
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    S.paper = { tabId: tab.id, url: tab.url, state: "err",
+                text: /specified in the manifest/i.test(msg) ? RELOAD_HINT : `Couldn't ask for permission: ${msg}` };
+    render();
+    return;
+  }
+  if (!granted) {
+    toast("TanayOS needs permission for this site to download the paper.");
+    return;
+  }
+  S.paper = { tabId: tab.id, url: tab.url, state: "sending" };
+  render();
+  let res;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "send-paper", tabId: tab.id });
+  } catch (e) {
+    res = { ok: false, error: String(e) };
+  }
+  if (!S.paper || S.paper.tabId !== tab.id) return; // switched tabs meanwhile
+  S.paper = res && res.ok
+    ? {
+        tabId: tab.id,
+        url: tab.url,
+        state: "ok",
+        paperId: res.paper.id,
+        text: res.existing && res.paper.status !== "summarizing" ? `Already in your library: ${res.paper.title || "this paper"}.` : "Sent! Summarizing now (about a minute).",
+      }
+    : { tabId: tab.id, url: tab.url, state: "err", text: (res && res.error) || "Couldn't send the paper." };
+  render();
 }
 
 function noMatchView() {

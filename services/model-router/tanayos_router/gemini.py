@@ -11,8 +11,11 @@ import httpx
 
 from tanayos_core.models import ChatAttachment
 
+from .key_manager import KeyManager, collect_keys
 from .settings import Settings
 from .state import RouterState
+
+GEMINI_KEEPALIVE_S = 600.0
 
 
 # ---------- per-model health (in memory; read by the doctor via tanayos_router.answerer.provider_health) ----------
@@ -75,19 +78,27 @@ class GeminiClient:
         settings: Settings,
         state: RouterState,
         *,
+        models: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.settings = settings
         self.state = state
         # GEMINI_MODEL may be a comma-separated list, tried in order: free-tier models are often
         # overloaded (503) or retired for new keys (404), so one model name isn't reliable.
-        self.models = [m.strip() for m in settings.gemini_model.split(",") if m.strip()]
-        self.model = self.models[0] if self.models else ""
+        self.models = [m.strip() for m in (models or settings.gemini_model).split(",") if m.strip()]
+        self.model = self.models[0] if self.models else "gemini-2.5-flash"
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        keys = list(getattr(settings, "gemini_api_keys", None) or [])
+        if not keys:
+            keys = collect_keys("GEMINI_API_KEY", getattr(settings, "env", None))
+        if not keys and settings.gemini_api_key:
+            keys = [settings.gemini_api_key]
+        self._keys = KeyManager("GEMINI_API_KEY", keys=keys)
 
     @property
     def configured(self) -> bool:
-        return bool(self.settings.gemini_api_key)
+        return bool(self._keys.current() or self.settings.gemini_api_key)
 
     def available(self) -> bool:
         return self.configured and not self.state.gemini_exhausted()
@@ -106,6 +117,9 @@ class GeminiClient:
         *,
         images: list[ChatAttachment] | None = None,
         max_output_tokens: int | None = None,
+        thinking_level: str | None = None,
+        response_mime_type: str | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> GeminiResult:
         if not self.available():
             status = "unconfigured" if not self.configured else "quota"
@@ -117,46 +131,86 @@ class GeminiClient:
         body: dict[str, Any] = {"contents": [{"role": "user", "parts": parts}]}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
+        gen_cfg: dict[str, Any] = {}
         if max_output_tokens:
-            body["generationConfig"] = {"maxOutputTokens": max_output_tokens}
+            gen_cfg["maxOutputTokens"] = max_output_tokens
+        if thinking_level:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
+        if response_mime_type:
+            gen_cfg["responseMimeType"] = response_mime_type
+        if response_schema:
+            gen_cfg["responseSchema"] = response_schema
+        if gen_cfg:
+            body["generationConfig"] = gen_cfg
 
         r, model, errors, rate_limited = None, "", [], 0
         failures: list[dict] = []
         t0 = time.perf_counter()
-        for model in self.models:
-            url = f"{self.settings.gemini_base_url.rstrip('/')}/v1beta/models/{model}:generateContent"
-            t_model = time.perf_counter()
-            try:
-                async with httpx.AsyncClient(
-                    transport=self._transport,
-                    timeout=httpx.Timeout(self.settings.gemini_model_timeout_s, connect=5.0),
-                ) as c:
-                    resp = await c.post(url, json=body, headers={"x-goog-api-key": self.settings.gemini_api_key})
-            except httpx.HTTPError as exc:
-                errors.append(f"{model}: {exc!r}")
-                st = "timeout" if isinstance(exc, httpx.TimeoutException) else "unreachable"
+        key_slots = self._keys.keys or [self.settings.gemini_api_key]
+        for _key_try in range(max(len(key_slots), 1)):
+            api_key = self._keys.current() or self.settings.gemini_api_key
+            key_429 = 0
+            for model in self.models:
+                url = f"{self.settings.gemini_base_url.rstrip('/')}/v1beta/models/{model}:generateContent"
+                t_model = time.perf_counter()
+                try:
+                    if self._transport is None:
+                        if self._client is None:
+                            self._client = httpx.AsyncClient(
+                                timeout=httpx.Timeout(self.settings.gemini_model_timeout_s, connect=5.0),
+                                limits=httpx.Limits(
+                                    max_connections=10,
+                                    max_keepalive_connections=5,
+                                    keepalive_expiry=GEMINI_KEEPALIVE_S,
+                                ),
+                            )
+                        resp = await self._client.post(url, json=body, headers={"x-goog-api-key": api_key})
+                    else:
+                        async with httpx.AsyncClient(
+                            transport=self._transport,
+                            timeout=httpx.Timeout(self.settings.gemini_model_timeout_s, connect=5.0),
+                        ) as c:
+                            resp = await c.post(url, json=body, headers={"x-goog-api-key": api_key})
+                except httpx.TimeoutException as exc:
+                    errors.append(f"{model}: {exc!r}")
+                    ms = int((time.perf_counter() - t_model) * 1000)
+                    record_gemini(model, "timeout", ms, repr(exc))
+                    failures.append({"model": model, "status": "timeout", "detail": repr(exc)[:160]})
+                    continue
+                except httpx.HTTPError as exc:
+                    errors.append(f"{model}: {exc!r}")
+                    st = "unreachable"
+                    ms = int((time.perf_counter() - t_model) * 1000)
+                    record_gemini(model, st, ms, repr(exc))
+                    failures.append({"model": model, "status": st, "detail": repr(exc)[:160]})
+                    continue
                 ms = int((time.perf_counter() - t_model) * 1000)
-                record_gemini(model, st, ms, repr(exc))
-                failures.append({"model": model, "status": st, "detail": repr(exc)[:160]})
-                continue
-            ms = int((time.perf_counter() - t_model) * 1000)
-            self.state.count_gemini_request()  # it reached Google, so it counts against the free tier
-            if resp.status_code < 400:
-                r = resp
-                record_gemini(model, "ok", ms, code=resp.status_code)
+                self.state.count_gemini_request()  # it reached Google, so it counts against the free tier
+                if resp.status_code < 400:
+                    r = resp
+                    record_gemini(model, "ok", ms, code=resp.status_code)
+                    break
+                if resp.status_code == 429:
+                    rate_limited += 1
+                    key_429 += 1
+                msg = _err_msg(resp)
+                st = status_for_http(resp.status_code)
+                record_gemini(model, st, ms, msg, code=resp.status_code)
+                failures.append({"model": model, "status": st, "code": resp.status_code, "detail": msg[:160]})
+                errors.append(f"{model}: HTTP {resp.status_code} {msg[:120]}")
+                if resp.status_code not in (404, 429, 500, 502, 503, 504):
+                    break  # a real request error (400/403): other models won't fix it
+            if r is not None:
                 break
-            if resp.status_code == 429:
-                rate_limited += 1
-            msg = _err_msg(resp)
-            st = status_for_http(resp.status_code)
-            record_gemini(model, st, ms, msg, code=resp.status_code)
-            failures.append({"model": model, "status": st, "code": resp.status_code, "detail": msg[:160]})
-            errors.append(f"{model}: HTTP {resp.status_code} {msg[:120]}")
-            if resp.status_code not in (404, 429, 500, 502, 503, 504):
-                break  # a real request error (400/403): other models won't fix it
+            if key_429 and self._keys.rotate(exhausted=True):
+                continue
+            break
         latency = int((time.perf_counter() - t0) * 1000)
         if r is None:
-            if self.models and rate_limited == len(self.models):
+            if self.models and rate_limited >= len(self.models) and not self._keys.configured():
+                self.state.mark_gemini_exhausted()
+                raise GeminiUnavailable("Gemini quota exhausted (HTTP 429 on every model)", failures)
+            if self.models and rate_limited > 0 and all(f.get("code") == 429 for f in failures if f.get("code")):
                 self.state.mark_gemini_exhausted()
                 raise GeminiUnavailable("Gemini quota exhausted (HTTP 429 on every model)", failures)
             raise GeminiError("Gemini failed: " + "; ".join(errors), failures)
@@ -184,6 +238,12 @@ class GeminiClient:
             latency_ms=latency,
             skipped=failures,
         )
+
+    async def aclose(self) -> None:
+        """Close the persistent production connection pool."""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
 
 def _err_msg(r: httpx.Response) -> str:

@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "TanayOS Verify",
   "short_name": "TanayOS",
-  "version": "0.2.0",
-  "description": "Check off what Claude fixed next to your staging/localhost tab, and sync Gradescope deadlines when you open Gradescope. Talks only to your local TanayOS.",
+  "version": "0.3.0",
+  "description": "Check off what Claude fixed next to your staging/localhost tab, sync Gradescope deadlines, and send research papers to TanayOS to summarize. Talks only to your local TanayOS.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon16.png",
@@ -29,7 +29,10 @@
   "permissions": [
     "sidePanel",
     "tabs",
-    "storage"
+    "storage",
+    "activeTab",
+    "scripting",
+    "contextMenus"
   ],
   "host_permissions": [
     "http://127.0.0.1:4200/*",
@@ -59,6 +62,10 @@
     }
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' http://127.0.0.1:4200 http://localhost:4200 ws://127.0.0.1:4200 ws://localhost:4200"
-  }
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' https: http://127.0.0.1:4200 http://localhost:4200 ws://127.0.0.1:4200 ws://localhost:4200"
+  },
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ]
 }

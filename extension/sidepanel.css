@@ -266,3 +266,14 @@ kbd { font-family: var(--mono); font-size: 10px; color: var(--text-2); border: 1
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---- send paper to TanayOS */
+.paper-card { margin: 12px 12px 4px; padding: 12px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--bg-2); display: flex; flex-direction: column; gap: 8px; }
+.paper-likely { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent); }
+.paper-head { display: flex; align-items: center; gap: 8px; }
+.paper-card p { margin: 0; }
+.paper-card .btn { align-self: flex-start; }
+.paper-result { font-size: 12px; border-radius: 8px; padding: 6px 8px; }
+.paper-result.ok { color: #86efac; background: rgba(22, 163, 74, 0.12); }
+.paper-result.ok a { color: inherit; text-decoration: underline; }
+.paper-result.err { color: #fca5a5; background: rgba(220, 38, 38, 0.12); }

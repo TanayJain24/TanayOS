@@ -24,6 +24,12 @@ def _int(v: Any, default: int) -> int:
         return default
 
 
+def _bool(v: Any, default: bool = False) -> bool:
+    if v is None or str(v).strip() == "":
+        return default
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="allow", arbitrary_types_allowed=True)
 
@@ -41,8 +47,10 @@ class Settings(BaseModel):
     local_model: str = "qwen3:4b-instruct"
     local_vision_model: str = "qwen2.5vl:7b"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_router_model: str = "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash"
+    gemini_model: str = "gemini-3.6-flash,gemini-3.8-flash,gemini-flash-latest"
     gemini_daily_limit: int = 200
+    claude_enabled: bool = False
     claude_limit_5h_tokens: int = 8_000_000
     claude_limit_7d_tokens: int = 120_000_000
     claude_bin: str = "claude"
@@ -80,9 +88,12 @@ def load_settings() -> Settings:
         ollama_host=env.get("OLLAMA_HOST") or "http://127.0.0.1:11434",
         local_model=env.get("LOCAL_MODEL") or "qwen3:8b",
         local_vision_model=env.get("LOCAL_VISION_MODEL") or "qwen2.5vl:7b",
-        gemini_api_key=env.get("GEMINI_API_KEY") or "",
-        gemini_model=env.get("GEMINI_MODEL") or "gemini-2.5-flash",
+        gemini_api_key=(env.get("GEMINI_API_KEY_1") or env.get("GEMINI_API_KEY") or ""),
+        gemini_router_model=(env.get("GEMINI_ROUTER_MODEL") or
+                             "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash"),
+        gemini_model=env.get("GEMINI_MODEL") or "gemini-3.6-flash,gemini-3.8-flash,gemini-flash-latest",
         gemini_daily_limit=_int(env.get("GEMINI_DAILY_LIMIT"), 200),
+        claude_enabled=_bool(env.get("CLAUDE_ENABLED"), False),
         claude_limit_5h_tokens=_int(env.get("CLAUDE_LIMIT_5H_TOKENS"), 8_000_000),
         claude_limit_7d_tokens=_int(env.get("CLAUDE_LIMIT_7D_TOKENS"), 120_000_000),
         claude_bin=env.get("CLAUDE_BIN") or "claude",

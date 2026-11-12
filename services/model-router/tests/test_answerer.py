@@ -103,15 +103,14 @@ def test_daily_limit_and_reset(settings):
     assert run(a.answer("q", _dec("general_question"))).provider.startswith("gemini")
 
 
-def test_simple_question_is_local_with_context(settings):
+def test_simple_question_uses_gemini_with_context(settings):
     fake = Fake(gemini=httpx.Response(200, json=GEMINI_OK))
     a = _answerer(settings, fake)
     r = run(a.answer("how are lessons stored?", _dec("simple_question", "pantheon"), context="Pantheon uses Supabase."))
-    assert r.provider == "ollama:qwen3:8b" and r.usage.project_id == "pantheon"
+    assert r.provider == "gemini:gemini-2.5-flash" and r.usage.project_id == "pantheon"
     body = fake.calls[-1][2]
-    assert body["think"] is False
-    assert "Pantheon uses Supabase." in body["messages"][-1]["content"]
-    assert all(h != "gemini.test" for h, _, _ in fake.calls)
+    assert "Pantheon uses Supabase." in body["contents"][0]["parts"][0]["text"]
+    assert fake.hosts() == ["gemini.test/v1beta/models/gemini-2.5-flash:generateContent"]
 
 
 def test_no_key_and_no_ollama_degrades(settings):

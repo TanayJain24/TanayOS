@@ -37,6 +37,8 @@ def env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("TANAYOS_PROJECTS_DIR", str(projects))
     monkeypatch.setenv("TANAYOS_SKILLS_DIR", str(skills))
     monkeypatch.setenv("TANAYOS_FORCE_FALLBACKS", "1")
+    # Existing agent tests inject a hermetic fake manager. Production defaults to false.
+    monkeypatch.setenv("CLAUDE_ENABLED", "1")
     monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:9")  # nothing listens -> fast False
     return {"data": data, "projects": projects, "repo": repo}
 

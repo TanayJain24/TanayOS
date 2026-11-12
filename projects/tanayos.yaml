@@ -3,7 +3,7 @@ name: TanayOS
 path: ~/code/TanayOS
 aliases: [tanayos, tanay os, this app, dashboard]
 description: This command center.
-default_agent: claude-code
+default_agent: codex
 skills: [git]
 color: "#c9c9d6"
 ship:

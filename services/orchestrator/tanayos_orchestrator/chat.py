@@ -50,11 +50,12 @@ _ACTIVE = ("QUEUED", "STARTING", "RUNNING", "WAITING")
 HELP = """**Commands**
 - `/projects` — projects with git + activity
 - `/agents` — agents (active first)
-- `/status` — overview: agents, open tasks, Claude usage
-- `/start <project> <prompt>` — launch a Claude Code agent on a project
+- `/status` — overview: agents, open tasks, model usage
+- `/start <project> <prompt>` — run the free stack or Codex on a project (`#codex` forces Codex)
 - `/stop <agent-id>` — stop an agent
-- `/usage` — Claude Code usage windows + model usage today
-- `/models` — available models and today's counts"""
+- `/usage` — model usage today
+- `/models` — available models and today's counts
+- `/paper <pdf link>` — summarize a research paper with Gemini and save it to your library (`/papers` lists them)"""
 
 SLASH = re.compile(r"^\s*/(\w+)\b\s*(.*)$", re.S)
 
@@ -169,7 +170,7 @@ def fmt_number(n: int | float) -> str:
 
 async def fmt_usage(orch: Orchestrator) -> str:
     snap = await orch.claude_snapshot()
-    lines = ["**Claude Code usage** _(self-calibrated estimates — Anthropic doesn't publish exact plan limits)_", ""]
+    lines = ["**Model usage**", ""]
     if snap.windows:
         lines += ["| Window | Weighted tokens | Limit | % | Level | Messages | Resets |", "|---|---|---|---|---|---|---|"]
         for w in snap.windows:
@@ -181,7 +182,7 @@ async def fmt_usage(orch: Orchestrator) -> str:
     else:
         lines.append("No usage windows available.")
     if snap.active_sessions:
-        lines.append(f"\nActive Claude sessions: {snap.active_sessions}")
+        lines.append(f"\nActive coding sessions: {snap.active_sessions}")
     if snap.by_project:
         # Known projects by name; any other folder (keys are raw cwd paths) is summed into "other".
         names = {c.id: c.name for c in orch.project_configs()}
@@ -260,7 +261,7 @@ async def fmt_status(orch: Orchestrator, project_id: str | None = None) -> str:
         f"- Projects: {len(projects)} ({sum(1 for p in projects if p.status.value == 'ACTIVE')} active)",
         f"- Running agents: {len(active)}",
         f"- Open tasks: {len(tasks)}",
-        f"- Claude usage: {usage}",
+        f"- Model usage: {usage}",
     ]
     if active:
         out += ["", fmt_agents(active, orch.agents_available)]
@@ -789,15 +790,61 @@ class ChatService:
                 f"start an agent. If you're sure, run:\n\n`{start_cmd}`",
                 route=decision, suggested_command=start_cmd, suggested_label=f"Start anyway on {cfg.name}",
             )
-        if decision.decided_by != "rules" or decision.confidence < 0.8:
+        try:
+            from tanayos_router.router import wants_codex
+            force_codex = wants_codex(prompt)
+        except ImportError:
+            force_codex = "#codex" in prompt.lower() or "--codex" in prompt.lower()
+        if not force_codex and (decision.decided_by != "rules" or decision.confidence < 0.8):
             # Only clear-cut coding requests start on their own; guesses ("X looks weird") ask first.
             return self._reply(
                 req,
                 f"Sounds like a coding task for **{cfg.name}**: _{decision.task_title or prompt}_. "
-                f"Start Claude on it?",
-                route=decision, suggested_command=start_cmd, suggested_label=f"Start Claude on {cfg.name}",
+                f"Run it on the free stack (or add `#codex` for Codex)?",
+                route=decision, suggested_command=start_cmd, suggested_label=f"Start on {cfg.name}",
             )
         return await self._launch(req, cfg, prompt, decision.task_title, decision.skills or cfg.skills, decision)
+
+    async def _run_executors(
+        self, req: ChatRequest, cfg: ProjectConfig, prompt: str, title: str,
+        decision: RouterDecision | None,
+    ) -> ChatMessage | None:
+        """Gemini/Groq/Codestral free stack or headless Codex. None = use the agent-manager path."""
+        orch = self.orch
+        if getattr(orch.settings, "force_fallbacks", False):
+            return None
+        try:
+            from tanayos_router.executors import run_codex_priority, run_free_stack
+            from tanayos_router.router import classify_execution, wants_codex
+        except ImportError:
+            return None
+        force = wants_codex(prompt)
+        path = cfg.path
+        try:
+            dec = await classify_execution(prompt, path, settings=orch.settings, force_codex=force)
+            if dec.target_tier == "CODEX_PRIORITY":
+                result = await asyncio.to_thread(run_codex_priority, prompt, path)
+            else:
+                result = await asyncio.to_thread(run_free_stack, dec.target_model, prompt, path, settings=orch.settings)
+        except Exception as exc:
+            log.exception("executor failed")
+            return self._reply(req, f"Executor failed: `{exc!r}`", route=decision)
+        task = await orch.create_task(Task(project_id=cfg.id, title=title, description=prompt))
+        orch.db.set_origin(task.id, req.conversation_id)
+        await orch.update_task(task, {"status": "DONE" if result.ok else "FAILED"})
+        if decision is not None:
+            decision.agent = "codex" if dec.target_tier == "CODEX_PRIORITY" else "free_stack"
+            decision.reason = dec.reasoning
+        body = result.text or result.error or "(no output)"
+        head = (
+            f"**{dec.target_tier}** via `{result.provider}:{result.model}` on **{cfg.name}** "
+            f"for **{title}** (`{task.id}`)."
+        )
+        if not result.ok:
+            head = f"Executor error ({result.provider}): {result.error}\n\n{head}"
+        if result.stderr and result.stderr.strip() and result.stderr.strip() not in body:
+            body = f"{body}\n\n```\n{result.stderr.strip()[:2000]}\n```"
+        return self._reply(req, f"{head}\n\n{body}", route=decision, provider=result.provider)
 
     async def _launch(
         self, req: ChatRequest, cfg: ProjectConfig, prompt: str, title: str | None, skills: list[str],
@@ -807,6 +854,9 @@ class ChatService:
         if not title:
             title = prompt.strip().splitlines()[0] if prompt.strip() else "Task"
         title = title[:120]
+        executed = await self._run_executors(req, cfg, prompt, title, decision)
+        if executed is not None:
+            return executed
         task = await orch.create_task(Task(project_id=cfg.id, title=title, description=prompt))
         orch.db.set_origin(task.id, req.conversation_id)  # unprompted updates about it go to this chat
         if not cfg.ship.use_worktree:
@@ -830,9 +880,9 @@ class ChatService:
         where = f" on branch `{agent.git_branch}`" if agent.git_branch else ""
         return self._reply(
             req,
-            f"Started Claude Code agent `{agent.id}` on **{cfg.name}**{where} for task **{task.title}** "
+            f"Started coding agent `{agent.id}` on **{cfg.name}**{where} for task **{task.title}** "
             f"(`{task.id}`). Follow it in the terminal panel.",
-            route=decision, provider="claude_code", agent_id=agent.id,
+            route=decision, provider="codex", agent_id=agent.id,
         )
 
     async def _launch_in_place(
@@ -856,9 +906,9 @@ class ChatService:
         if res.status == "started" and res.agent is not None:
             return self._reply(
                 req,
-                f"Started Claude Code agent `{res.agent.id}` on **{cfg.name}**, working in place on `{branch}`, "
+                f"Started coding agent `{res.agent.id}` on **{cfg.name}**, working in place on `{branch}`, "
                 f"for task **{task.title}** (`{task.id}`). {after}",
-                route=decision, provider="claude_code", agent_id=res.agent.id,
+                route=decision, provider="codex", agent_id=res.agent.id,
             )
         if res.status == "queued":
             return self._reply(

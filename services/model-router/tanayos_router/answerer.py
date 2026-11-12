@@ -1,6 +1,6 @@
 """Answer chain for non-coding intents (see docs/CONTRACTS.md "External answer chain").
 
-  simple_question / file_organization / research / other -> local qwen3:8b (-> Gemini if allowed)
+  simple_question / file_organization / research / other -> Gemini -> local
   general_question                                        -> Gemini -> local
   image_question                                          -> Gemini vision -> local vision -> ChatGPT handoff
 
@@ -219,21 +219,14 @@ class ChainAnswerer:
                 return await self._image_chain(prompt, system, images, decision, attempts)
             attempts.append("image_question without an image attachment")
 
-        if decision.intent == "general_question" or decision.intent == "image_question":
-            r = await self._try_gemini(prompt, system, None, decision, attempts)
-            if r:
-                return r
-            r = await self._try_local(prompt, system, decision, attempts)
-            if r:
-                return r
-        else:  # simple_question, file_organization, research, anything else
-            r = await self._try_local(prompt, system, decision, attempts)
-            if r:
-                return r
-            if self.settings.allow_cloud_fallback:
-                r = await self._try_gemini(prompt, system, None, decision, attempts)
-                if r:
-                    return r
+        # Gemini handles every normal text question. Local Ollama is deliberately
+        # last because it is the resilience fallback, not the default answer path.
+        r = await self._try_gemini(prompt, system, None, decision, attempts)
+        if r:
+            return r
+        r = await self._try_local(prompt, system, decision, attempts)
+        if r:
+            return r
         return AnswerResult(
             text=(
                 "No model is available right now. Local Ollama isn't reachable"
@@ -257,7 +250,7 @@ class ChainAnswerer:
         failures: list[dict],
     ) -> None:
         images = any(a.kind == "image" for a in (attachments or []))
-        preferred = "gemini" if (images or decision.intent in ("general_question", "image_question")) else "local"
+        preferred = "gemini"
         p = res.provider or ""
         res.answered_by = p.split(":", 1)[1] if ":" in p else ""
         # missing Gemini key is configuration (the doctor reports it), not a live fallback
@@ -350,7 +343,13 @@ class ChainAnswerer:
                         "detail": self.gemini.unavailable_reason()})
             return None
         try:
-            res = await self.gemini.generate(prompt, system, images=images)
+            res = await self.gemini.generate(
+                prompt,
+                system,
+                images=images,
+                max_output_tokens=512,
+                thinking_level="MINIMAL",
+            )
         except GeminiError as exc:  # GeminiUnavailable included
             attempts.append(f"gemini: {exc}")
             for f in getattr(exc, "failures", None) or [{"model": first, "status": "error", "detail": str(exc)}]:

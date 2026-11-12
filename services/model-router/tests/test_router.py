@@ -13,7 +13,7 @@ from tanayos_router import OllamaProvider, build_router, match_projects
 CASES = [
     ("Fix the authentication bug in Pantheon", "coding_task", "pantheon"),
     ("what's currently running?", "system_query", None),
-    ("how much claude have I used", "usage_query", None),
+    ("how much model usage have I used", "usage_query", None),
     ("what's the derivative of x^2 sin x", "general_question", None),
     ("tweak the reward weights in racing generations", "coding_task", "racing-generations"),
     ("what am I working on", "system_query", None),
@@ -26,14 +26,14 @@ CASES = [
     ("what's running", "system_query", None),
     ("show my agents", "system_query", None),
     ("what tasks are blocked", "system_query", None),
-    ("what did claude do today", "system_query", None),
-    ("what has claude been doing?", "system_query", None),
+    ("what did codex do today", "system_query", None),
+    ("what have the coding agents been doing?", "system_query", None),
     ("what did the agents do today", "system_query", None),
-    ("is claude still working on pantheon?", "system_query", "pantheon"),
+    ("is codex still working on pantheon?", "system_query", "pantheon"),
     ("which agents are active", "system_query", None),
     ("anything blocked?", "system_query", None),
     ("what tasks are blocked in pantheon", "system_query", "pantheon"),
-    ("am I close to my claude limit?", "usage_query", None),
+    ("am I close to my model limit?", "usage_query", None),
     ("how many tokens did I burn today", "usage_query", None),
     ("/start pantheon add dark mode", "command", "pantheon"),
     ("/agents", "command", None),
@@ -66,7 +66,7 @@ def test_coding_task_fields(settings, projects, down_provider):
     d = run(build_router(settings, provider=down_provider).route("Fix the authentication bug in Pantheon", projects))
     assert d.decided_by == "rules" and d.confidence >= 0.8
     assert d.requires_coding_agent is True
-    assert d.agent == "claude_code"
+    assert d.agent == "codex"
     assert d.risk.value == "medium"
     assert d.tools == ["filesystem", "git", "terminal"]
     assert d.skills == ["pantheon", "git"]
@@ -132,13 +132,13 @@ def test_llm_used_for_ambiguous(settings, projects):
 def test_llm_think_tags_stripped(settings, projects):
     reply = '<think>hmm</think>{"intent": "general_question", "project": "none", "confidence": 0.9, "reason": "trivia", "task_title": ""}'
     provider = OllamaProvider(settings, transport=_llm_transport(reply, []))
-    d = run(build_router(settings, provider=provider).route("who painted the mona lisa", projects))
+    d = run(build_router(settings, provider=provider).route("mona lisa painter, maybe", projects))
     assert d.decided_by == "llm" and d.intent == "general_question" and d.project is None
 
 
 def test_llm_invalid_output_falls_back(settings, projects):
     provider = OllamaProvider(settings, transport=_llm_transport("not json at all", []))
-    d = run(build_router(settings, provider=provider).route("who painted the mona lisa", projects))
+    d = run(build_router(settings, provider=provider).route("mona lisa painter, maybe", projects))
     assert d.decided_by == "fallback" and d.intent == "general_question"
 
     provider = OllamaProvider(settings, transport=_llm_transport({"intent": "make_coffee"}, []))
@@ -163,7 +163,7 @@ def test_llm_risky_forced_high(settings, projects):
 
 def test_unreachable_ollama_is_fast(settings, projects):
     provider = OllamaProvider(settings, transport=down_transport())
-    d = run(build_router(settings, provider=provider).route("tell me something", projects))
+    d = run(build_router(settings, provider=provider).route("hmm, something", projects))
     assert d.decided_by == "fallback"
 
 

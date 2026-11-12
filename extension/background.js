@@ -7,7 +7,10 @@
 // - Handles "Verify on staging" clicks relayed from the TanayOS web UI (content/tanayos-bridge.js).
 // - Relays Gradescope deadline syncs from content/gradescope.js (runs only on Gradescope pages you open) to
 //   POST /api/integrations/school/gradescope/sync, and badges Gradescope tabs with how long ago that sync was.
-import { api, fetchOrigins, matchOriginApi, normOrigin, pageOrigin, reviewOf, ApiError } from "./lib/api.js";
+// - "Send paper to TanayOS" (right-click menu on a page / PDF link, or the side panel button): lib/papers.js downloads
+//   the PDF inside that tab (your own browser session) and uploads it to POST /api/integrations/papers/upload.
+import { api, fetchOrigins, matchOriginApi, normOrigin, pageOrigin, reviewOf, ApiError, UI } from "./lib/api.js";
+import { sendPaper, sendable } from "./lib/papers.js";
 
 const ORIGINS_MS = 60_000; // refresh the known-origins list at least this often
 const ORIGINS_MIN_MS = 2_000; // ... but never more than once per 2s, even when asked for a fresh one
@@ -19,6 +22,64 @@ const UI_ORIGINS = new Set(["http://127.0.0.1:4100", "http://localhost:4100"]);
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  // (guarded: until the extension is reloaded, Chrome may run new code with the old manifest's permissions)
+  if (chrome.contextMenus) chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: "tanayos-paper-page", title: "Send this paper to TanayOS", contexts: ["page", "frame"] });
+    chrome.contextMenus.create({ id: "tanayos-paper-link", title: "Send linked paper to TanayOS", contexts: ["link"] });
+  });
+});
+
+// ------------------------------------------------------------------ send paper to TanayOS
+
+const sending = new Set(); // tab ids with a send in flight
+
+async function flashBadge(tabId, text, color, title) {
+  try {
+    await chrome.action.setBadgeText({ tabId, text });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color });
+    if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" });
+    await chrome.action.setTitle({ tabId, title });
+  } catch {
+    // tab closed meanwhile
+  }
+}
+
+/** Download + upload the paper; badge the tab while it runs. `openLibrary`: open TanayOS on the paper when done. */
+async function sendPaperFromTab({ tabId, pageUrl, linkUrl, openLibrary }) {
+  if (sending.has(tabId)) return { ok: false, error: "Already sending this tab's paper…" };
+  sending.add(tabId);
+  await flashBadge(tabId, "…", "#7c9cff", "Sending the paper to TanayOS…");
+  let res;
+  try {
+    res = await sendPaper({ tabId, pageUrl, linkUrl });
+  } finally {
+    sending.delete(tabId);
+  }
+  if (res.ok) {
+    const title = res.paper.title || "the paper";
+    await flashBadge(tabId, "✓", "#16a34a",
+      res.existing && res.paper.status !== "summarizing" ? `Already in TanayOS: ${title}` : "Sent to TanayOS — summarizing…");
+    if (openLibrary) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      await chrome.tabs.create({ url: `${UI}/papers?id=${encodeURIComponent(res.paper.id)}`, index: tab ? tab.index + 1 : undefined,
+                                 windowId: tab ? tab.windowId : undefined, active: true }).catch(() => {});
+    }
+  } else {
+    await flashBadge(tabId, "!", "#dc2626", `Couldn't send the paper: ${res.error}`);
+  }
+  // hand the badge back to the normal project / Gradescope badge after a bit
+  setTimeout(() => {
+    chrome.tabs.get(tabId).then((t) => scheduleTab(tabId, t.url || ""), () => {});
+  }, 8000);
+  return res;
+}
+
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
+  if (!tab || tab.id == null) return;
+  if (info.menuItemId !== "tanayos-paper-page" && info.menuItemId !== "tanayos-paper-link") return;
+  const linkUrl = info.menuItemId === "tanayos-paper-link" ? info.linkUrl : undefined;
+  // a right-click grants activeTab for this tab, so no extra permission prompt is needed
+  sendPaperFromTab({ tabId: tab.id, pageUrl: info.pageUrl || tab.url || "", linkUrl, openLibrary: true }).catch(() => {});
 });
 
 // ------------------------------------------------------------------ match cache
@@ -347,6 +408,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (!fromExtension) return;
 
+  if (msg.type === "send-paper" && typeof msg.tabId === "number") {
+    // from the side panel (which asked for the site's permission first, on the user's click)
+    chrome.tabs
+      .get(msg.tabId)
+      .then((tab) => (sendable(tab.url) ? sendPaperFromTab({ tabId: tab.id, pageUrl: tab.url, openLibrary: false })
+                                         : { ok: false, error: "This tab isn't a web page with a paper on it." }))
+      .then(sendResponse, (e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
   if (msg.type === "match") {
     resolve(msg.tabId, msg.url, { fresh: !!msg.fresh }).then(sendResponse);
     return true;

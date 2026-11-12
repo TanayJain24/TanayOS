@@ -107,12 +107,12 @@ def test_missing_key_is_not_a_fallback(settings):
     assert ans.recent_fallbacks() == []
 
 
-def test_local_down_falls_back_to_gemini(settings):
+def test_simple_question_uses_gemini_without_touching_local(settings):
     a = _answerer(settings, Fake(gemini=httpx.Response(200, json=GEMINI_OK), ollama_up=False))
     r = run(a.answer("how are lessons stored", _dec("simple_question")))
     assert r.provider == "gemini:gemini-2.5-flash"
-    assert r.note == "local qwen3:8b not running → answered by gemini-2.5-flash"
-    assert ans.provider_health()["ollama"]["status"] == "down"
+    assert r.note == ""
+    assert "ollama" not in ans.provider_health() or ans.provider_health()["ollama"].get("status") != "down"
 
 
 def test_nothing_available_records_none(settings):
@@ -173,7 +173,7 @@ def test_clean_preferred_answer_clears_falling_back(settings):
     a = _answerer(settings, Fake(gemini=gem))
     run(a.answer("q", _dec("general_question")))
     assert ans.falling_back() is not None
-    # a local-preferred answer doesn't clear a Gemini fallback
+    # Gemini is still failing, so another Gemini-first answer does not clear the fallback.
     run(a.answer("q", _dec("simple_question")))
     assert ans.falling_back() is not None
     state["code"] = 200

@@ -110,9 +110,9 @@ def test_chat_routed_via_fallback_router(client):
     assert body["route"]["decided_by"] == "fallback"
     assert "**Status**" in body["content"]
 
-    r = client.post("/api/chat", json={"message": "how much claude usage do I have left"})
+    r = client.post("/api/chat", json={"message": "how much model usage do I have left"})
     assert r.json()["route"]["intent"] == "usage_query"
-    assert "Claude Code usage" in r.json()["content"]
+    assert "Model usage" in r.json()["content"]
 
     r = client.post("/api/chat", json={"message": "tell me about the sandbox project"})
     body = r.json()
@@ -212,7 +212,7 @@ def test_coding_task_with_agent_manager(client):
     # not a confident rules decision (keyword fallback) -> ask first, don't launch
     assert body["agent_id"] is None and body["suggested_command"].startswith("/start demo ")
     body = client.post("/api/chat", json={"message": body["suggested_command"]}).json()
-    assert body["provider"] == "claude_code" and body["agent_id"]
+    assert body["provider"] == "codex" and body["agent_id"]
     agent_id = body["agent_id"]
     assert "Demo skill" in fake.last_skill_context
 

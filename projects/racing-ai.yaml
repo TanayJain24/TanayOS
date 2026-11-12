@@ -3,7 +3,7 @@ name: Racing AI
 path: ~/code/EvoRacingSim
 aliases: [racing, racing ai, evo, evoracingsim, torcs, simulator, driving sim, sim, 3d race, race the ai, race against the ai, ai race, human race]
 description: TORCS-based evolutionary racing simulator (Docker TORCS containers, noVNC view on 6080).
-default_agent: claude-code
+default_agent: codex
 development: {command: .venv/bin/python main.py, port: 8000}
 testing: {command: .venv/bin/python -m pytest -q}
 skills: [racing-ai, git]

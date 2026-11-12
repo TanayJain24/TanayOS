@@ -16,7 +16,7 @@ import { useRailItems } from "@/components/shell/project-rail";
 import { useCurrentTopic } from "./topic-picker";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const SLASH = ["/projects", "/agents", "/status", "/start <project> <prompt>", "/stop <agent>", "/usage", "/models", "/help"];
+const SLASH = ["/projects", "/agents", "/status", "/start <project> <prompt>", "/stop <agent>", "/usage", "/models", "/paper <pdf link>", "/papers", "/help"];
 
 interface Pending extends ChatAttachment {
   preview: string;

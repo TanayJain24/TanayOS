@@ -140,18 +140,28 @@ class Orchestrator:
         reasons: dict[str, str] = {}
         self.router, reasons["router"] = attempt("router", "tanayos_router", "build_router", s)
         self.answerer, reasons["answerer"] = attempt("answerer", "tanayos_router", "build_answerer", s, self.usage_sink)
-        self.agent_manager, reasons["agent_manager"] = attempt(
-            "agent_manager", "tanayos_agents", "build_agent_manager", self.bus, s.data_dir
-        )
-        self.usage_monitor, reasons["usage_monitor"] = attempt(
-            "usage_monitor", "tanayos_agents", "build_claude_usage_monitor",
-            {
-                "claude_limit_5h_tokens": s.claude_limit_5h_tokens,
-                "claude_limit_7d_tokens": s.claude_limit_7d_tokens,
-                "projects": self.project_configs(),  # so by_project is keyed by project id, not cwd
-                "alert_state_path": str(s.data_dir / "usage_alerts.json"),  # don't re-alert after restarts
-            },
-        )
+        if s.claude_enabled:
+            self.agent_manager, reasons["agent_manager"] = attempt(
+                "agent_manager", "tanayos_agents", "build_agent_manager", self.bus, s.data_dir
+            )
+            self.usage_monitor, reasons["usage_monitor"] = attempt(
+                "usage_monitor", "tanayos_agents", "build_claude_usage_monitor",
+                {
+                    "claude_limit_5h_tokens": s.claude_limit_5h_tokens,
+                    "claude_limit_7d_tokens": s.claude_limit_7d_tokens,
+                    "projects": self.project_configs(),
+                    "alert_state_path": str(s.data_dir / "usage_alerts.json"),
+                },
+            )
+        else:
+            self.agent_manager = fallbacks.FallbackAgentManager(
+                "Claude is disconnected and disabled for TanayOS (CLAUDE_ENABLED=false)."
+            )
+            self.usage_monitor = fallbacks.FallbackUsageMonitor(
+                s.claude_limit_5h_tokens, s.claude_limit_7d_tokens
+            )
+            reasons["agent_manager"] = "disabled (CLAUDE_ENABLED=false)"
+            reasons["usage_monitor"] = "disabled (CLAUDE_ENABLED=false)"
         if self.router is None:
             self.router = fallbacks.FallbackRouter()
         if self.answerer is None:
@@ -323,6 +333,10 @@ class Orchestrator:
         self, cfg: ProjectConfig, prompt: str, *, task_id: str | None = None, skills: list[str] | None = None,
         use_worktree: bool = True, workspace_note: str = "",
     ) -> Agent:
+        if not self.settings.claude_enabled:
+            raise fallbacks.AgentManagerUnavailable(
+                "Claude is disconnected and disabled for TanayOS (CLAUDE_ENABLED=false)."
+            )
         ctx = self.skill_context(list(skills if skills is not None else cfg.skills))
         from . import integrations  # memory, class directions, … for Claude runs too
         plug = integrations.context_for(self, project=cfg.id, topic=cfg.id, message=prompt)

@@ -83,7 +83,7 @@ class FallbackRouter:
         if project and _CODING.search(message):
             title = message.strip().splitlines()[0][:80]
             return d(
-                "coding_task", agent="claude_code", requires_coding_agent=True, task_title=title,
+                "coding_task", agent="codex", requires_coding_agent=True, task_title=title,
                 confidence=0.6, reason=f"coding verb + project '{project}'",
             )
         if _SYSTEM.search(message):
@@ -139,7 +139,9 @@ class FallbackAnswerer:
 
 class FallbackAgentManager:
     name = "fallback:no-agents"
-    _msg = "Agent manager unavailable: `tanayos_agents` is not installed or failed to load."
+
+    def __init__(self, message: str | None = None) -> None:
+        self._msg = message or "Agent manager unavailable: `tanayos_agents` is not installed or failed to load."
 
     async def start(self, *, project: ProjectConfig, prompt: str, task_id: str | None = None,
                     skill_context: str = "", use_worktree: bool = True, workspace_note: str = "") -> Agent:

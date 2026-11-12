@@ -2,9 +2,10 @@
 
 A local-first personal AI command center: one local website, one chat, every project and AI agent visible from one place.
 
-- **Claude Code is the coding workforce.** Coding requests launch `claude` directly in your project folder, on the branch you have checked out (the same folder you use in VS Code); output streams live into the UI.
-- **The local model (`qwen3:4b-instruct` via Ollama) is the router.** It classifies intent and picks the project/skills. It never edits code.
-- **Facts come from code, not LLMs.** "What's running?" or "how much Claude have I used?" are answered from system state.
+- **Gemini is the model router.** It classifies ambiguous intent and picks the project/skills; deterministic command and safety rules remain in front of it.
+- **The free stack executes routine work.** Gemini Flash, Groq Llama 70B, and Codestral handle focused edits, tests, and scans.
+- **Codex is the priority engine.** Complex multi-file refactors and `--codex` / `#codex` requests run through the local Codex CLI.
+- **Ollama keeps routing resilient.** Local Qwen takes over whenever Gemini routing is unavailable.
 - Everything binds to `127.0.0.1`. Nothing is exposed to the network.
 
 ## Quick start
@@ -12,15 +13,16 @@ A local-first personal AI command center: one local website, one chat, every pro
 ```bash
 # one-time
 brew install ollama && brew services start ollama
-ollama pull qwen3:4b-instruct
+ollama pull qwen2.5
 ollama pull qwen2.5vl:7b        # optional: local vision fallback for homework photos
 scripts/setup.sh
 
 # every time
 scripts/dev.sh                  # API on :4200, UI on :4100 (opens the browser)
+tanayos                        # full-screen terminal UI (from any directory while the venv is active)
 ```
 
-Put your free Gemini API key (https://aistudio.google.com) in `.env` as `GEMINI_API_KEY=` to enable general questions and image questions.
+Put free provider keys in `.env` as `GEMINI_API_KEY_1`, `GROQ_API_KEY_1`, and `MISTRAL_API_KEY_1`. Add numbered keys to each pool for automatic quota rotation.
 
 ## Run TanayOS always-on
 
@@ -52,37 +54,30 @@ Mock/demo data is opt-in only: open the UI with `?mock=1` (remembered for that t
 
 | You say | Goes to |
 |---|---|
-| "Fix the login bug in Pantheon" | Claude Code agent working in your Pantheon folder (asks before any push) |
+| "Fix the login bug in Pantheon" | Free-stack executor selected by Gemini Flash |
+| "Refactor authentication across multiple services #codex" | Codex priority executor in your project folder |
 | "What's running?" / "What's blocked?" | System state (no LLM) |
-| "How much Claude have I used?" | Usage monitor reading `~/.claude/projects/**/*.jsonl` |
+| "How much model usage have I used?" | Model usage records |
 | "What's the derivative of x² sin x?" | Gemini API → local Qwen |
 | Photo of homework | Gemini vision → local `qwen2.5vl` → "Open in ChatGPT" handoff |
 | "Delete the prod DB in Pantheon" | Refused from free text. You confirm with an explicit `/start` |
 
 Slash commands: `/projects /agents /status [project] /usage /models /start <project> <prompt> /stop <agent-id> /help`.
 
-## Claude usage warnings
-
-The usage monitor totals tokens over a rolling 5h window and a rolling 7-day window and warns once at 80% and once at 90% (UI toast + macOS notification), re-arming only after usage drops below 75%.
-Limits are set in `.env` (`CLAUDE_LIMIT_5H_TOKENS`, `CLAUDE_LIMIT_7D_TOKENS`). They are **self-calibrated estimates**: Anthropic doesn't publish exact plan limits.
-If you hit a real rate limit, set the limit to the number shown at that moment.
-
 ## Agent safety
 
 - Agents work in place in the project folder: no new branches, no extra folders, nothing named TanayOS in your repos.
-- One Claude session per folder: extra requests queue, and if you already have a Claude session open there (VS Code, terminal), TanayOS refuses to start.
+- `CODEX_PRIORITY` uses a non-interactive `codex exec` subprocess scoped to the selected project path.
 - Pushes only happen when you click Push (Pantheon: staging first, main only after you verify staging).
-- `--permission-mode acceptEdits` plus an allowlist of tools: edits, tests, builds, and local git commit. No push, no `--dangerously-skip-permissions`.
-- Spawned agents use `--strict-mcp-config`, so your personal MCP connectors aren't loaded.
-- Worktrees are never auto-deleted.
+- Provider quota failures rotate to the next configured key before surfacing an error.
 
 ## Layout
 
 ```
 apps/web/                 Next.js UI (project orbit, chat, live terminal, models, tasks)
 services/orchestrator/    FastAPI + SQLite + event bus + WebSocket (the only server)
-services/model-router/    Ollama/Gemini providers, hybrid rules+LLM router, answer chain
-services/agent-manager/   Claude Code launcher (PTY, in-place runs, progress, streaming) + usage monitor
+services/model-router/    Gemini-first router, Ollama fallback, free-stack/Codex executors, Textual CLI
+services/agent-manager/   Legacy PTY agent lifecycle and progress compatibility layer
 packages/py-core/         Shared Pydantic models + interfaces
 packages/types/           TypeScript mirror of the models
 projects/*.yaml           One config per project (path, aliases, commands, skills)
@@ -99,5 +94,5 @@ Add a project: drop a YAML file in `projects/` (copy an existing one) and restar
 
 ## Roadmap
 
-Phases done: 1 (UI), 2 (backend), 3 (Ollama router), 5 (Claude Code), 6 (skills), 9 (usage, partly).
+Phases done: 1 (UI), 2 (backend), 3 (Gemini/Ollama router), 5 (free stack + Codex), 6 (skills), 9 (usage, partly).
 Next: Neo4j graph (4), file organization (7), Playwright staging checks (8), macOS menu bar app (10).

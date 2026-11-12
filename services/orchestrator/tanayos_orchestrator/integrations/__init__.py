@@ -1,4 +1,4 @@
-"""Integration plug-ins (Google, Todoist, school deadlines, deploys, briefing, memory, doctor, classes).
+"""Integration plug-ins (Google, Todoist, school deadlines, deploys, briefing, memory, papers, doctor, classes).
 
 Each module in INTEGRATIONS may define (all optional):
 - router: fastapi.APIRouter            mounted on the app (use prefix "/api/integrations/<name>" or "/api/<area>")
@@ -22,7 +22,9 @@ from typing import Any
 
 log = logging.getLogger("tanayos.integrations")
 
-INTEGRATIONS = ["google", "gmail", "todoist", "school", "classes", "deploys", "briefing", "memory", "doctor"]
+# papers goes first: its chat hook only claims /paper, /papers and "summarize this paper <url>", and paper ids or the
+# word "paper" can otherwise look like a homework/deadline question to school's broader matcher
+INTEGRATIONS = ["papers", "google", "gmail", "todoist", "school", "classes", "deploys", "briefing", "memory", "doctor"]
 
 _loaded: dict[str, ModuleType] = {}
 

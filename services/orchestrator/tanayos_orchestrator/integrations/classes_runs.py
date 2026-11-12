@@ -99,6 +99,12 @@ async def run(orch, info: store.ClassInfo, prompt: str, conversation_id: str, de
               *, title: str | None = None) -> ChatMessage:
     """Start (or queue) Claude in the class folder. Returns the chat reply."""
     label = info.display
+    if not orch.settings.claude_enabled:
+        return _reply(
+            conversation_id,
+            "Claude is disconnected and coding-agent launches are disabled in TanayOS.",
+            decision,
+        )
     if not info.folder or not info.folder_exists:
         return _reply(conversation_id,
                       f"**{label}** has no folder yet, so I can't start Claude for it. Set one in "

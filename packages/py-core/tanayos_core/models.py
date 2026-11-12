@@ -75,7 +75,7 @@ class ProjectConfig(BaseModel):
     name: str
     path: str  # absolute or ~-prefixed
     repository: str | None = None
-    default_agent: str = "claude-code"
+    default_agent: str = "codex"
     aliases: list[str] = []  # extra words the router should match ("evo", "sim")
     description: str = ""
     development: CommandConfig | None = None
@@ -295,7 +295,7 @@ class AgentProgress(BaseModel):
 
 class Agent(BaseModel):
     id: str = Field(default_factory=lambda: new_id("agent"))
-    type: Literal["claude_code", "shell"] = "claude_code"
+    type: Literal["codex", "free_stack", "shell", "claude_code"] = "codex"
     project_id: str | None = None
     task_id: str | None = None
     model: str | None = None
@@ -315,9 +315,9 @@ class Agent(BaseModel):
 # ---------- Router ----------
 
 Intent = Literal[
-    "coding_task",       # -> Claude Code
+    "coding_task",       # -> free stack or Codex CLI
     "system_query",      # what's running / agents / tasks -> deterministic state, no LLM
-    "usage_query",       # claude / model usage -> deterministic
+    "usage_query",       # model usage -> deterministic
     "command",           # start/stop/open things -> deterministic
     "simple_question",   # local model answers (with project context)
     "general_question",  # world knowledge / homework -> Gemini API, fall back to local
@@ -331,7 +331,7 @@ class RouterDecision(BaseModel):
     project: str | None = None
     intent: Intent
     requires_coding_agent: bool = False
-    agent: Literal["claude_code", "local", "external", "system"] = "local"
+    agent: Literal["codex", "free_stack", "local", "external", "system", "claude_code"] = "local"
     risk: Risk = Risk.LOW
     skills: list[str] = []
     tools: list[str] = []
@@ -393,11 +393,11 @@ class ChatMessage(BaseModel):
     content: str
     created_at: datetime = Field(default_factory=now)
     route: RouterDecision | None = None
-    provider: str | None = None  # "ollama:qwen3:8b" | "gemini:<model>" | "system" | "claude_code"
+    provider: str | None = None  # "ollama:qwen3:8b" | "gemini:<model>" | "system" | "codex" | "groq" | "mistral"
     agent_id: str | None = None  # set if this message launched an agent
     handoff_url: str | None = None  # e.g. "https://chatgpt.com/" when we hand off to ChatGPT
     suggested_command: str | None = None  # e.g. "/start pantheon fix X": UI shows a button that sends it
-    suggested_label: str | None = None  # button text, e.g. "Start Claude on Pantheon"
+    suggested_label: str | None = None  # button text, e.g. "Start Codex on Pantheon"
     moved: ChatMove | None = None  # the exchange was filed into another chat (UI: Undo / Keep here)
     suggest_move: ChatSuggestMove | None = None  # not confident: UI shows "Move to X"
 
@@ -406,7 +406,7 @@ class ChatMessage(BaseModel):
 
 class UsageRecord(BaseModel):
     id: str = Field(default_factory=lambda: new_id("use"))
-    provider: str  # ollama | gemini | claude_code
+    provider: str  # ollama | gemini | groq | mistral | codex
     model: str
     kind: str = "chat"  # chat | classify | vision | agent
     project_id: str | None = None

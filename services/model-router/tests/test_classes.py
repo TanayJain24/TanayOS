@@ -47,7 +47,7 @@ def test_match_class_none(msg):
     "for cs373 write a notebook for problem 3",
     "fix the error in my hw1 code",
     "run the starter code and tell me what fails",
-    "start claude on the hw3 folder",
+    "start codex on the hw3 folder",
 ])
 def test_class_coding(msg):
     assert is_class_coding(msg), msg
@@ -86,7 +86,7 @@ def test_sticky_class_chat(projects):
 def test_not_class(projects):
     assert route_class("what is entropy?", projects, CLASSES) is None  # no class, no class chat
     assert route_class("/status", projects, CLASSES, current_class="class-cs373") is None
-    assert route_class("how much claude usage today", projects, CLASSES, current_class="class-cs373") is None
+    assert route_class("how much model usage today", projects, CLASSES, current_class="class-cs373") is None
     assert route_class("what's running", projects, CLASSES, current_class="class-cs373") is None
     # a project named inside a class chat goes to the project
     assert route_class("fix the lesson card overflow in pantheon", projects, CLASSES,

@@ -12,6 +12,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   Archive,
+  BookOpen,
   Bot,
   Check,
   ChevronRight,
@@ -62,6 +63,7 @@ const ITEMS = [
   { href: "/calendar", label: "Calendar", icon: CalendarDays },
   { href: "/deadlines", label: "Deadlines", icon: GraduationCap },
   { href: "/summary", label: "Summary", icon: NotebookText },
+  { href: "/papers", label: "Papers", icon: BookOpen },
   { href: "/models", label: "Models", icon: Cpu },
   { href: "/files", label: "Files", icon: FolderOpen },
   { href: "/activity", label: "Activity", icon: Activity },
