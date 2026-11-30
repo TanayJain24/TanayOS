@@ -35,8 +35,8 @@ export function mockProjects(now: number): Project[] {
       name: "Pantheon",
       path: "~/code/Pantheon",
       status: "ACTIVE",
-      description: "Pantheon PF debate education platform (Next.js + Supabase).",
-      aliases: ["pantheon", "debate", "pf", "lessons", "drills"],
+      description: "Pantheon web app (Next.js).",
+      aliases: ["pantheon", "web"],
       skills: ["pantheon", "git"],
       color: "#7c9cff",
       staging_url: "http://localhost:3000",
@@ -125,7 +125,7 @@ export function mockAgents(now: number): Agent[] {
       git_branch: "staging",
       worktree_path: null,
       exit_code: 0,
-      summary: "Fixed 9 of 12 Supabase bugs on staging; one question about the streak table before I touch it.",
+      summary: "Fixed 9 of 12 auth bugs on staging; one question about the streak table before I touch it.",
     },
     {
       id: "agt_rac01",
@@ -235,7 +235,7 @@ export function mockTasks(now: number): Task[] {
     related_files: [],
   });
   return [
-    t("tsk_pan1", "pantheon", "Fix Supabase-reported bugs", "DONE", 24, "agt_pan01", 1),
+    t("tsk_pan1", "pantheon", "Fix reported auth bugs", "DONE", 24, "agt_pan01", 1),
     t("tsk_pan2", "pantheon", "Fix lesson card overflow on mobile", "TODO", 300),
     t("tsk_pan3", "pantheon", "Permissions for practice submissions", "WAITING", 900),
     t("tsk_rac1", "racing-ai", "Fix 3D race against the AI", "DONE", 31, "agt_rac01", 1),
@@ -307,7 +307,7 @@ export function mockActivity(now: number): TanayEvent[] {
   });
   return [
     e("agent.started", 4 * 60, "tanayos", { task: "Add a right-hand project rail with attention glow" }, "agt_tos02"),
-    e("agent.completed", 6 * 60, "pantheon", { summary: "Fixed 9 of 12 Supabase bugs; one question" }, "agt_pan01"),
+    e("agent.completed", 6 * 60, "pantheon", { summary: "Fixed 9 of 12 auth bugs; one question" }, "agt_pan01"),
     e("model.request", 70, null, { provider: "ollama", model: "qwen3:8b", kind: "route" }),
     e("agent.completed", 3 * 60, "racing-ai", { summary: "3D race vs AI fixed" }, "agt_rac01"),
     e("task.completed", 3 * 60, "racing-ai", { title: "Fix 3D race against the AI" }),
@@ -439,8 +439,8 @@ export function mockConversations(
         provider: "gemini",
         route: route("general_question", "pantheon", "external"),
       }),
-      msg("chat-pantheon", "msg_p1", "user", "pantheon: sweep the Supabase auth bugs on staging", DAY + 3 * HOUR),
-      msg("chat-pantheon", "msg_p2", "assistant", "Started a Claude Code agent on **Pantheon** for the Supabase bug sweep.", DAY + 3 * HOUR - 2000, {
+      msg("chat-pantheon", "msg_p1", "user", "pantheon: sweep the auth bugs on staging", DAY + 3 * HOUR),
+      msg("chat-pantheon", "msg_p2", "assistant", "Started a Claude Code agent on **Pantheon** for the auth bug sweep.", DAY + 3 * HOUR - 2000, {
         agent_id: "agt_pan01",
         route: route("coding_task", "pantheon", "claude_code"),
       }),

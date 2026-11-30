@@ -163,7 +163,7 @@ export const HELP: Group[] = [
         id: "pantheon",
         title: "Pantheon: staging → main",
         body: "Pantheon runs on the staging branch with lint + typecheck checks. After you push to staging and verify it, “Promote staging → main (production)” needs the “I've verified staging works” box; it's fast-forward only and warns if checklist items are unchecked or need work.",
-        keywords: "pantheon staging main production promote supabase",
+        keywords: "pantheon staging main production promote",
         try: { label: "Projects", href: "/projects" },
       },
     ],
