@@ -10,3 +10,10 @@ data/
 *.tsbuildinfo
 *.egg-info/
 .pytest_cache/
+
+# Local only: private project config and agent notes
+projects/pantheon.yaml
+skills/pantheon/
+AGENTS.md
+CLAUDE.md
+.claude/

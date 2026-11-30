@@ -652,7 +652,7 @@ export function mockScript(task: string): string[] {
     `${dim("> ")}Planning changes\r\n`,
     `  1. Add ${yellow("TimedRebuttal")} mode to drill config\r\n`,
     `  2. Countdown + auto-submit on expiry\r\n`,
-    `  3. Persist attempts to Supabase\r\n`,
+    `  3. Persist attempts to the database\r\n`,
     `  ${green("Edit")}(components/drill-card.tsx) ${green("+41")} ${ESC}31m-6${ESC}0m\r\n`,
     `  ${green("Write")}(lib/drills/timed.ts) ${green("+88")}\r\n`,
     `  ${cyan("Bash")}(npm run lint) ${dim("…")}\r\n`,
@@ -970,14 +970,14 @@ function pantheonScenario(task: string): MockScenario {
       { description: "Verify fixes against staging data", at: 24, dur: 7 },
     ],
     doneAt: 34,
-    summary: "Fixed 9 of 12 Supabase-reported bugs on staging; 3 need your input.",
+    summary: "Fixed 9 of 12 reported bugs on staging; 3 need your input.",
     report: {
-      summary: "Went through 14 days of Supabase errors: 12 distinct bugs. Fixed 9 on staging (1 migration), 3 need a decision or access I don't have.",
+      summary: "Went through 14 days of error logs: 12 distinct bugs. Fixed 9 on staging (1 migration), 3 need a decision or access I don't have.",
       fixed: fixed.map(([t, f, v]) => item(t, "Fixed the underlying query/policy; see the files.", f, v)),
       not_fixed: [
-        item("Realtime presence drops after ~10 min", "", ["lib/realtime.ts"], "", "Likely the Supabase plan's connection limit — check the dashboard."),
+        item("Realtime presence drops after ~10 min", "", ["lib/realtime.ts"], "", "Likely the hosting plan's connection limit — check the dashboard."),
         item("Password reset emails land in spam", "", [], "", "Needs a custom SMTP sender with SPF/DKIM."),
-        item("Old drill attempts without a user", "", ["supabase/migrations"], "", "Deleting is destructive — confirm delete or backfill."),
+        item("Old drill attempts without a user", "", ["db/migrations"], "", "Deleting is destructive — confirm delete or backfill."),
       ],
       notes: [
         "Verify the change on staging before promoting to production.",
@@ -992,9 +992,9 @@ function pantheonScenario(task: string): MockScenario {
     preexisting: ["app/(marketing)/page.tsx", ".env.local.example"],
     script: [
       `${bold("✻ Claude Code")} ${dim("— " + task)}\r\n`,
-      `${dim("> ")}Querying Supabase logs…\r\n`,
-      `  ${cyan("Bash")}(supabase logs --since 14d) ${dim("· 318 errors")}\r\n`,
-      `  ${cyan("Read")}(supabase/migrations/0041_drills.sql) ${dim("· 140 lines")}\r\n`,
+      `${dim("> ")}Querying error logs…\r\n`,
+      `  ${cyan("Bash")}(npm run logs -- --since 14d) ${dim("· 318 errors")}\r\n`,
+      `  ${cyan("Read")}(db/migrations/0041_drills.sql) ${dim("· 140 lines")}\r\n`,
       `  ${cyan("Grep")}("from('practice_log')") ${dim("· 7 matches")}\r\n`,
       `  ${green("Write")}(components/practice-form.tsx) ${green("+38")}\r\n`,
       `  ${green("Edit")}(lib/progress/track.ts) ${green("+9")} ${ESC}31m-5${ESC}0m\r\n`,
@@ -1069,11 +1069,11 @@ function followUpScenario(task: string): MockScenario {
 export function mockScenarioFor(projectId: string | null, task: string): MockScenario {
   if (task.startsWith("Follow-up from verification")) return followUpScenario(task);
   if (projectId === "racing-ai") return racingScenario();
-  if (projectId === "pantheon" && /supabase|bug/i.test(task)) return pantheonScenario(task);
+  if (projectId === "pantheon" && /database|bug/i.test(task)) return pantheonScenario(task);
   return genericScenario(task);
 }
 
-export const PANTHEON_TASK = "check supabase for all the bugs and fix them";
+export const PANTHEON_TASK = "check database for all the bugs and fix them";
 
 export function emptyProgress(): AgentProgress {
   return { todos: [], done: 0, total: 0, percent: null, current: "Reading project…", subagents: [], tool_calls: 0 };

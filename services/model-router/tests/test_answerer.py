@@ -106,10 +106,10 @@ def test_daily_limit_and_reset(settings):
 def test_simple_question_uses_gemini_with_context(settings):
     fake = Fake(gemini=httpx.Response(200, json=GEMINI_OK))
     a = _answerer(settings, fake)
-    r = run(a.answer("how are lessons stored?", _dec("simple_question", "pantheon"), context="Pantheon uses Supabase."))
+    r = run(a.answer("how are lessons stored?", _dec("simple_question", "pantheon"), context="Pantheon uses Postgres."))
     assert r.provider == "gemini:gemini-2.5-flash" and r.usage.project_id == "pantheon"
     body = fake.calls[-1][2]
-    assert "Pantheon uses Supabase." in body["contents"][0]["parts"][0]["text"]
+    assert "Pantheon uses Postgres." in body["contents"][0]["parts"][0]["text"]
     assert fake.hosts() == ["gemini.test/v1beta/models/gemini-2.5-flash:generateContent"]
 
 

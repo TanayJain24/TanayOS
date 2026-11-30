@@ -76,7 +76,7 @@ def test_coding_task_fields(settings, projects, down_provider):
 @pytest.mark.parametrize("message", [
     "delete the old branches in pantheon",
     "push pantheon to prod",
-    "rotate the supabase credentials in pantheon",
+    "rotate the database credentials in pantheon",
     "please wipe the racing generations results folder",
 ])
 def test_risky_is_high(message, settings, projects, down_provider):
@@ -174,7 +174,7 @@ def test_fallback_prefers_system_for_state_words(settings, projects, down_provid
 
 SCENARIOS = [
     ("the 3d race against the ai wasn't working for me last time, fix it", "racing-ai"),
-    ("check supabase for all the bugs and fix them", "pantheon"),
+    ("check pantheon for all the bugs and fix them", "pantheon"),
 ]
 
 
@@ -201,6 +201,8 @@ def test_user_scenarios_with_real_project_configs(message, project):
     if not files:
         pytest.skip("no projects/*.yaml")
     cfgs = [ProjectConfig.model_validate({"id": Path(f).stem, **(yaml.safe_load(open(f)) or {})}) for f in files]
+    if project not in {c.id for c in cfgs}:
+        pytest.skip(f"projects/{project}.yaml is not in this checkout")
     d = apply_rules(message, cfgs)
     assert d.intent == "coding_task" and d.project == project and d.confidence >= 0.8, d
 

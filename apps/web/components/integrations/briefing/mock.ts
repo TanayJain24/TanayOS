@@ -83,7 +83,7 @@ Clubs needed auditable money flows; the old campaign model couldn't represent ap
 - Sample data first means the backend contract may still change
 
 ### Tools & tech
-Next.js, React, TypeScript, Supabase, Tailwind
+Next.js, React, TypeScript, Tailwind
 
 ### Outcomes
 - 136 commits; lint + typecheck green on staging

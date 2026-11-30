@@ -81,7 +81,7 @@ function mockShip() {
         {
           title: "Leaderboard sorts by score",
           detail: "practice_runs.score is a string, so ORDER BY sorts lexically.",
-          files: ["supabase/migrations/"],
+          files: ["db/migrations/"],
           blocker: "Needs migration 20261007_score_int.sql run on staging.",
         },
       ],
